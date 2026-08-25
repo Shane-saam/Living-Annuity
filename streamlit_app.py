@@ -691,7 +691,7 @@ def build_living_annuity_projection():
     - Income fund yields are paid into the income bucket as cash income.
     - Withdrawals are paid from the income bucket.
     - The withdrawal schedule changes after Year 5.
-    - The income bucket is topped up every four years.
+    - The income bucket is topped up only when it cannot fund the scheduled withdrawal.
     - Top-ups follow Hedge Fund -> Growth pair -> Dividend pair.
     """
     # -------------------------------------------------
@@ -894,6 +894,14 @@ def build_living_annuity_projection():
         + alternative_income
     )
 
+    # The initial Income Fund value is the target level used when
+    # a genuine top-up is required. A top-up is only triggered when
+    # the Income Fund does not have enough cash to pay the scheduled
+    # withdrawal.
+    initial_income_bucket_target = (
+        income_bucket
+    )
+
     growth_dividend_bucket = (
         global_growth
         + local_growth
@@ -1071,97 +1079,55 @@ def build_living_annuity_projection():
         )
 
         # =============================================
-        # INCOME PAYMENT SAFEGUARD
+        # NEED-BASED INCOME FUND TOP-UP
         # =============================================
         #
-        # If every external top-up capital source has been exhausted,
-        # the Living Annuity cannot pay more than the value remaining
-        # in the Income Fund. This prevents negative portfolio values
-        # and shows the point at which the annuity has effectively run
-        # out of capital.
+        # IMPORTANT:
+        # The Income Fund is NOT topped up on a fixed four-year cycle.
         #
-        # External top-up sources are:
-        # Hedge Fund -> Growth pair -> Dividend pair.
-
-        available_topup_capital = (
-            hedge_fund_end
-            + global_growth_end
-            + local_growth_end
-            + global_dividend_end
-            + local_dividend_end
-        )
-
-        topup_capital_exhausted = (
-            available_topup_capital
-            <= TOPUP_EPSILON
-        )
-
-        if topup_capital_exhausted:
-
-            withdrawal = min(
-                scheduled_withdrawal,
-                max(
-                    0.0,
-                    income_bucket_before_withdrawal,
-                ),
-            )
-
-        else:
-
-            withdrawal = (
-                scheduled_withdrawal
-            )
-
-        withdrawal_shortfall = max(
-            0.0,
-            scheduled_withdrawal
-            - withdrawal
-        )
-
-        income_bucket_end = _clean_capital(
-            income_bucket_before_withdrawal
-            - withdrawal
-        )
-
-        # =============================================
-        # TOTAL PORTFOLIO BEFORE TOP-UP
-        # =============================================
-
-        growth_dividend_bucket_end = (
-            global_growth_end
-            + local_growth_end
-            + global_dividend_end
-            + local_dividend_end
-        )
-
-        total_portfolio_end = (
-            income_bucket_end
-            + growth_dividend_bucket_end
-            + hedge_fund_end
-        )
-
-        # =============================================
-        # FOUR-YEAR INCOME-BUCKET TOP-UP
-        # =============================================
+        # A top-up is only triggered when the cash available in the
+        # Income Fund, after adding current-year dividend income and
+        # Fund yield, is not enough to pay the scheduled withdrawal.
+        #
+        # When a top-up is needed, the model attempts to restore the
+        # Income Fund to at least its original starting value before
+        # paying the withdrawal. If the scheduled withdrawal itself is
+        # greater than the original Income Fund target, the target is
+        # increased to the scheduled withdrawal so that the model first
+        # attempts to fund the full income payment.
+        #
+        # Funding waterfall:
+        # 1. Hedge Fund
+        # 2. Global Growth + Local Growth
+        # 3. Global Dividend + Local Dividend
+        #
+        # No external capital is sold if the Income Fund already has
+        # enough cash to fund the scheduled withdrawal.
 
         required_topup = 0.0
 
+        income_fund_shortfall = max(
+            0.0,
+            scheduled_withdrawal
+            - income_bucket_before_withdrawal
+        )
+
         if (
-            year % 4 == 0
-            and year < horizon
+            income_fund_shortfall
+            > TOPUP_EPSILON
             and total_income_weight > 0
         ):
-            weighted_income_yield = (
-                (w_stable_income * stable_income_yield)
-                + (w_alternative_income * alternative_income_yield)
-            ) / total_income_weight
 
-            if weighted_income_yield > 0:
-                required_topup = (
-                    scheduled_withdrawal
-                    * total_income_weight
-                    / weighted_income_yield
-                )
+            income_bucket_target = max(
+                initial_income_bucket_target,
+                scheduled_withdrawal,
+            )
+
+            required_topup = max(
+                0.0,
+                income_bucket_target
+                - income_bucket_before_withdrawal,
+            )
 
         # =============================================
         # FUND TOP-UP FROM CAPITAL WATERFALL
@@ -1176,20 +1142,92 @@ def build_living_annuity_projection():
             local_dividend=local_dividend_end,
         )
 
-        funded_topup = topup_result["funded_topup"]
-        unfunded_topup = topup_result["unfunded_topup"]
+        funded_topup = (
+            topup_result[
+                "funded_topup"
+            ]
+        )
 
-        hedge_fund = topup_result["hedge_fund"]
-        global_growth = topup_result["global_growth"]
-        local_growth = topup_result["local_growth"]
-        global_dividend = topup_result["global_dividend"]
-        local_dividend = topup_result["local_dividend"]
+        unfunded_topup = (
+            topup_result[
+                "unfunded_topup"
+            ]
+        )
 
-        # Credit only capital that was actually withdrawn.
-        next_income_bucket = income_bucket_end + funded_topup
+        hedge_fund = (
+            topup_result[
+                "hedge_fund"
+            ]
+        )
 
-        stable_income = next_income_bucket * stable_income_share
-        alternative_income = next_income_bucket * alternative_income_share
+        global_growth = (
+            topup_result[
+                "global_growth"
+            ]
+        )
+
+        local_growth = (
+            topup_result[
+                "local_growth"
+            ]
+        )
+
+        global_dividend = (
+            topup_result[
+                "global_dividend"
+            ]
+        )
+
+        local_dividend = (
+            topup_result[
+                "local_dividend"
+            ]
+        )
+
+        # Credit only capital that was actually withdrawn from
+        # external capital sleeves.
+        income_bucket_available = (
+            income_bucket_before_withdrawal
+            + funded_topup
+        )
+
+        # =============================================
+        # ACTUAL CLIENT WITHDRAWAL
+        # =============================================
+        #
+        # After the need-based top-up has been attempted, the model
+        # pays as much of the scheduled withdrawal as the Income Fund
+        # can support. This prevents negative balances and ensures that
+        # any genuine funding shortfall is recorded explicitly.
+
+        withdrawal = min(
+            scheduled_withdrawal,
+            max(
+                0.0,
+                income_bucket_available,
+            ),
+        )
+
+        withdrawal_shortfall = max(
+            0.0,
+            scheduled_withdrawal
+            - withdrawal,
+        )
+
+        next_income_bucket = _clean_capital(
+            income_bucket_available
+            - withdrawal
+        )
+
+        stable_income = (
+            next_income_bucket
+            * stable_income_share
+        )
+
+        alternative_income = (
+            next_income_bucket
+            * alternative_income_share
+        )
 
         growth_dividend_bucket_after_topup = (
             global_growth
@@ -1204,12 +1242,24 @@ def build_living_annuity_projection():
             + hedge_fund
         )
 
-        transfer_reconciliation = funded_topup - sum(
-            topup_result["withdrawals"].values()
+        transfer_reconciliation = (
+            funded_topup
+            - sum(
+                topup_result[
+                    "withdrawals"
+                ].values()
+            )
         )
 
-        if abs(transfer_reconciliation) > TOPUP_EPSILON:
-            raise RuntimeError("Top-up transfer reconciliation failed.")
+        if (
+            abs(
+                transfer_reconciliation
+            )
+            > TOPUP_EPSILON
+        ):
+            raise RuntimeError(
+                "Top-up transfer reconciliation failed."
+            )
 
         # =============================================
         # STORE CURRENT YEAR AFTER TOP-UP TRANSFER
@@ -1718,8 +1768,8 @@ SAAM_CHARCOAL = "#11151c"
 SAAM_LIGHT_GREY = "#e9ecef"
 LOGO_PATH = Path("Assets/saam_logo.png")
 
-MODEL_VERSION = "1.1"
-MODEL_UPDATED = "19 August 2026"
+MODEL_VERSION = "1.2"
+MODEL_UPDATED = "25 August 2026"
 
 
 def format_rand(value):
@@ -8885,21 +8935,63 @@ elif page == "Income Strategy":
 
         later_income_df = pd.DataFrame(
             {
-                "Year": [
-                    f"Year {year}"
-                    for year in later_years
-                ],
+                "Year": later_years,
                 "Annual Income": later_income_values,
             }
         )
 
+        later_income_chart = (
+            alt.Chart(
+                later_income_df
+            )
+            .mark_bar()
+            .encode(
+                x=alt.X(
+                    "Year:O",
+                    title="Year",
+                    sort=later_years,
+                    axis=alt.Axis(
+                        labelAngle=0,
+                        labelExpr="'Year ' + datum.label",
+                        labelColor="#C9CED6",
+                        titleColor="#C9CED6",
+                    ),
+                ),
+                y=alt.Y(
+                    "Annual Income:Q",
+                    title="Annual Income",
+                    axis=alt.Axis(
+                        format=",",
+                        labelColor="#C9CED6",
+                        titleColor="#C9CED6",
+                        gridColor="#2C3138",
+                    ),
+                ),
+                tooltip=[
+                    alt.Tooltip(
+                        "Year:O",
+                        title="Year",
+                    ),
+                    alt.Tooltip(
+                        "Annual Income:Q",
+                        title="Annual Income",
+                        format=",.0f",
+                    ),
+                ],
+            )
+            .properties(
+                height=350,
+            )
+            .configure_view(
+                stroke=None,
+                fill="#0D1117",
+            )
+        )
+
         st.write("")
 
-        st.bar_chart(
-            later_income_df,
-            x="Year",
-            y="Annual Income",
-            height=350,
+        st.altair_chart(
+            later_income_chart,
             width="stretch",
         )
 
@@ -10220,8 +10312,8 @@ elif page == "Calculations":
                 4. Pool all cash income into the Income Fund.<br>
                 5. Calculate the scheduled client withdrawal.<br>
                 6. Pay the actual withdrawal from the Income Fund.<br>
-                7. Calculate the scheduled four-year Income Fund top-up.<br>
-                8. Fund the top-up from Hedge, then Growth, then Dividend capital.<br>
+                7. Check whether the Income Fund can fund the scheduled withdrawal.<br>
+                8. Only if cash is insufficient, fund the top-up from Hedge, then Growth, then Dividend capital.<br>
                 9. Allocate the post-withdrawal Income Fund between Stable
                 Income and Alternative Income using their original income shares.<br>
                 10. Carry all closing balances forward to the next year.
@@ -14739,8 +14831,7 @@ elif page == "Report":
                         mime=(
                             "application/vnd."
                             "openxmlformats-officedocument."
-
-                        "wordprocessingml.document"
+                            "wordprocessingml.document"
                         ),
                         width="stretch",
                     )
