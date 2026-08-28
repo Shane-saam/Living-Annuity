@@ -443,8 +443,8 @@ DEFAULTS = {
     "external_growth_2_name": "External Growth Fund 2",
     "external_growth_1_weight": 0.00,
     "external_growth_2_weight": 0.00,
-    "external_growth_1_return": 10.00,
-    "external_growth_2_return": 10.00,
+    "external_growth_1_return": 0.00,
+    "external_growth_2_return": 0.00,
 }
 
 
@@ -553,6 +553,39 @@ def persistent_number_input(
         kwargs["format"] = format
 
     st.number_input(**kwargs)
+
+    return st.session_state[key]
+
+
+def persistent_text_input(
+    label,
+    key,
+    placeholder=None,
+):
+    """
+    Text input that retains its value when navigating between
+    the Streamlit application pages.
+    """
+
+    temp_key = f"_{key}"
+
+    if temp_key not in st.session_state:
+        st.session_state[temp_key] = st.session_state.get(
+            key,
+            "",
+        )
+
+    kwargs = {
+        "label": label,
+        "key": temp_key,
+        "on_change": store_value,
+        "args": (key,),
+    }
+
+    if placeholder is not None:
+        kwargs["placeholder"] = placeholder
+
+    st.text_input(**kwargs)
 
     return st.session_state[key]
 
@@ -1355,22 +1388,7 @@ def save_current_scenario(scenario_name):
         return False, "Please enter a scenario name."
 
     # Make sure allocation is valid before saving.
-    total_weight = (
-        (
-            st.session_state["external_growth_1_weight"]
-            + st.session_state["external_growth_2_weight"]
-            if use_external_growth_funds()
-            else (
-                st.session_state["global_growth_weight"]
-                + st.session_state["local_growth_weight"]
-            )
-        )
-        + st.session_state["global_dividend_weight"]
-        + st.session_state["local_dividend_weight"]
-        + st.session_state["hedge_fund_weight"]
-        + st.session_state["alternative_income_weight"]
-        + st.session_state["stable_income_weight"]
-    )
+    total_weight = get_total_portfolio_weight()
 
     if abs(total_weight - 100.0) > 0.001:
 
@@ -1791,7 +1809,7 @@ SAAM_CHARCOAL = "#11151c"
 SAAM_LIGHT_GREY = "#e9ecef"
 LOGO_PATH = Path("Assets/saam_logo.png")
 
-MODEL_VERSION = "1.3"
+MODEL_VERSION = "1.3.2"
 MODEL_UPDATED = "28 August 2026"
 
 
@@ -2233,6 +2251,117 @@ def create_income_sustainability_chart(projection_df):
     )
 
 
+
+def get_report_growth_config(inputs):
+    """
+    Resolve the active Growth structure from the report/scenario inputs.
+    """
+
+    mode = inputs.get(
+        "growth_structure",
+        "SAAM Growth Portfolios",
+    )
+
+    if mode == "External Growth Funds":
+        return {
+            "first_name":
+                str(
+                    inputs.get(
+                        "external_growth_1_name",
+                        "External Growth Fund 1",
+                    )
+                ).strip()
+                or "External Growth Fund 1",
+            "second_name":
+                str(
+                    inputs.get(
+                        "external_growth_2_name",
+                        "External Growth Fund 2",
+                    )
+                ).strip()
+                or "External Growth Fund 2",
+            "first_weight":
+                float(
+                    inputs.get(
+                        "external_growth_1_weight",
+                        0.0,
+                    )
+                ),
+            "second_weight":
+                float(
+                    inputs.get(
+                        "external_growth_2_weight",
+                        0.0,
+                    )
+                ),
+            "first_return":
+                float(
+                    inputs.get(
+                        "external_growth_1_return",
+                        0.0,
+                    )
+                ),
+            "second_return":
+                float(
+                    inputs.get(
+                        "external_growth_2_return",
+                        0.0,
+                    )
+                ),
+            "first_geography":
+                "Client selected",
+            "second_geography":
+                "Client selected",
+            "first_benchmark":
+                "Fund specific",
+            "second_benchmark":
+                "Fund specific",
+        }
+
+    return {
+        "first_name":
+            "SA Asset Management Global Growth Portfolio",
+        "second_name":
+            "SA Asset Management Local Growth Portfolio",
+        "first_weight":
+            float(
+                inputs.get(
+                    "global_growth_weight",
+                    0.0,
+                )
+            ),
+        "second_weight":
+            float(
+                inputs.get(
+                    "local_growth_weight",
+                    0.0,
+                )
+            ),
+        "first_return":
+            float(
+                inputs.get(
+                    "global_growth_return",
+                    0.0,
+                )
+            ),
+        "second_return":
+            float(
+                inputs.get(
+                    "local_growth_return",
+                    0.0,
+                )
+            ),
+        "first_geography":
+            "Worldwide",
+        "second_geography":
+            "South Africa",
+        "first_benchmark":
+            "MSCI World Index",
+        "second_benchmark":
+            "FTSE/JSE Capped SWIX All Share",
+    }
+
+
 def build_report_summary(inputs, projection_df):
     """
     Build the tables and headline metrics used by both PDF and Word reports.
@@ -2267,14 +2396,18 @@ def build_report_summary(inputs, projection_df):
     else:
         capital_cagr = 0.0
 
+    report_growth = get_report_growth_config(
+        inputs
+    )
+
     portfolio_rows = [
         (
-            "SA Asset Management Global Growth Portfolio",
-            inputs["global_growth_weight"],
+            report_growth["first_name"],
+            report_growth["first_weight"],
         ),
         (
-            "SA Asset Management Local Growth Portfolio",
-            inputs["local_growth_weight"],
+            report_growth["second_name"],
+            report_growth["second_weight"],
         ),
         (
             "SA Asset Management Global Dividend Portfolio",
@@ -2314,14 +2447,14 @@ def build_report_summary(inputs, projection_df):
 
     assumption_rows = [
         {
-            "Portfolio": "Global Growth",
-            "Growth (%)": inputs["global_growth_return"],
+            "Portfolio": report_growth["first_name"],
+            "Growth (%)": report_growth["first_return"],
             "Dividend Yield (%)": 0.0,
             "Income Yield (%)": 0.0,
         },
         {
-            "Portfolio": "Local Growth",
-            "Growth (%)": inputs["local_growth_return"],
+            "Portfolio": report_growth["second_name"],
+            "Growth (%)": report_growth["second_return"],
             "Dividend Yield (%)": 0.0,
             "Income Yield (%)": 0.0,
         },
@@ -2747,78 +2880,172 @@ def build_stress_test_results_for_inputs(inputs):
 def get_proposal_investment_parameters(inputs):
     """
     Return the client-specific investment parameter rows used in the
-    proposal. Amounts are calculated from the selected report inputs.
+    proposal. Growth rows dynamically reflect the selected Growth structure.
     """
 
-    initial = float(inputs["initial_investment"])
+    initial = float(
+        inputs["initial_investment"]
+    )
+
+    report_growth = get_report_growth_config(
+        inputs
+    )
 
     rows = [
         {
-            "Portfolio": "Global Growth Portfolio",
-            "Allocation": float(inputs["global_growth_weight"]),
-            "Amount": initial * float(inputs["global_growth_weight"]) / 100,
-            "Geography": "Worldwide",
-            "Risk Profile": "Growth",
-            "Term": "7+ years",
-            "Benchmark": "MSCI World Index",
+            "Portfolio":
+                report_growth["first_name"],
+            "Allocation":
+                report_growth["first_weight"],
+            "Amount":
+                initial
+                * report_growth["first_weight"]
+                / 100,
+            "Geography":
+                report_growth["first_geography"],
+            "Risk Profile":
+                "Growth",
+            "Term":
+                "7+ years",
+            "Benchmark":
+                report_growth["first_benchmark"],
         },
         {
-            "Portfolio": "Global Dividend Portfolio",
-            "Allocation": float(inputs["global_dividend_weight"]),
-            "Amount": initial * float(inputs["global_dividend_weight"]) / 100,
-            "Geography": "Worldwide",
-            "Risk Profile": "Dividend",
-            "Term": "7+ years",
-            "Benchmark": "S&P Global Dividend Aristocrats",
+            "Portfolio":
+                "SA Asset Management Global Dividend Portfolio",
+            "Allocation":
+                float(
+                    inputs["global_dividend_weight"]
+                ),
+            "Amount":
+                initial
+                * float(
+                    inputs["global_dividend_weight"]
+                )
+                / 100,
+            "Geography":
+                "Worldwide",
+            "Risk Profile":
+                "Dividend",
+            "Term":
+                "7+ years",
+            "Benchmark":
+                "S&P Global Dividend Aristocrats",
         },
         {
-            "Portfolio": "Local Growth Portfolio",
-            "Allocation": float(inputs["local_growth_weight"]),
-            "Amount": initial * float(inputs["local_growth_weight"]) / 100,
-            "Geography": "South Africa",
-            "Risk Profile": "Growth",
-            "Term": "7+ years",
-            "Benchmark": "FTSE/JSE Capped SWIX All Share",
+            "Portfolio":
+                report_growth["second_name"],
+            "Allocation":
+                report_growth["second_weight"],
+            "Amount":
+                initial
+                * report_growth["second_weight"]
+                / 100,
+            "Geography":
+                report_growth["second_geography"],
+            "Risk Profile":
+                "Growth",
+            "Term":
+                "7+ years",
+            "Benchmark":
+                report_growth["second_benchmark"],
         },
         {
-            "Portfolio": "Local Dividend Portfolio",
-            "Allocation": float(inputs["local_dividend_weight"]),
-            "Amount": initial * float(inputs["local_dividend_weight"]) / 100,
-            "Geography": "South Africa",
-            "Risk Profile": "Dividend",
-            "Term": "7+ years",
-            "Benchmark": "FTSE/JSE Dividend Plus",
+            "Portfolio":
+                "SA Asset Management Local Dividend Portfolio",
+            "Allocation":
+                float(
+                    inputs["local_dividend_weight"]
+                ),
+            "Amount":
+                initial
+                * float(
+                    inputs["local_dividend_weight"]
+                )
+                / 100,
+            "Geography":
+                "South Africa",
+            "Risk Profile":
+                "Dividend",
+            "Term":
+                "7+ years",
+            "Benchmark":
+                "FTSE/JSE Dividend Plus",
         },
         {
-            "Portfolio": "Hedge Funds",
-            "Allocation": float(inputs["hedge_fund_weight"]),
-            "Amount": initial * float(inputs["hedge_fund_weight"]) / 100,
-            "Geography": "Diversified",
-            "Risk Profile": "Alternative",
-            "Term": "5+ years",
-            "Benchmark": "Strategy dependent",
+            "Portfolio":
+                "Hedge Funds",
+            "Allocation":
+                float(
+                    inputs["hedge_fund_weight"]
+                ),
+            "Amount":
+                initial
+                * float(
+                    inputs["hedge_fund_weight"]
+                )
+                / 100,
+            "Geography":
+                "Diversified",
+            "Risk Profile":
+                "Alternative",
+            "Term":
+                "5+ years",
+            "Benchmark":
+                "Strategy dependent",
         },
         {
-            "Portfolio": "Stable Income Fund",
-            "Allocation": float(inputs["stable_income_weight"]),
-            "Amount": initial * float(inputs["stable_income_weight"]) / 100,
-            "Geography": "Worldwide",
-            "Risk Profile": "Cautious",
-            "Term": "4+ years",
-            "Benchmark": "Income objective",
+            "Portfolio":
+                "Stable Income Fund",
+            "Allocation":
+                float(
+                    inputs["stable_income_weight"]
+                ),
+            "Amount":
+                initial
+                * float(
+                    inputs["stable_income_weight"]
+                )
+                / 100,
+            "Geography":
+                "Worldwide",
+            "Risk Profile":
+                "Cautious",
+            "Term":
+                "4+ years",
+            "Benchmark":
+                "Income objective",
         },
         {
-            "Portfolio": "Alternative Income Fund",
-            "Allocation": float(inputs["alternative_income_weight"]),
-            "Amount": initial * float(inputs["alternative_income_weight"]) / 100,
-            "Geography": "Diversified",
-            "Risk Profile": "Cautious / Alternative",
-            "Term": "4+ years",
-            "Benchmark": "Income objective",
+            "Portfolio":
+                "Alternative Income Fund",
+            "Allocation":
+                float(
+                    inputs["alternative_income_weight"]
+                ),
+            "Amount":
+                initial
+                * float(
+                    inputs["alternative_income_weight"]
+                )
+                / 100,
+            "Geography":
+                "Diversified",
+            "Risk Profile":
+                "Cautious / Alternative",
+            "Term":
+                "4+ years",
+            "Benchmark":
+                "Income objective",
         },
     ]
 
-    return [row for row in rows if row["Allocation"] > 0]
+    return [
+        row
+        for row in rows
+        if row["Allocation"] > 0
+    ]
+
 
 
 def add_word_heading_style(document):
@@ -8060,6 +8287,24 @@ def sync_growth_structure_weights():
         st.session_state["external_growth_2_weight"] = 0.0
 
 
+def get_total_portfolio_weight():
+    """
+    Total allocation using whichever Growth structure is currently active.
+    """
+
+    growth_config = get_growth_sleeve_config()
+
+    return (
+        growth_config["first_weight"]
+        + growth_config["second_weight"]
+        + float(st.session_state["global_dividend_weight"])
+        + float(st.session_state["local_dividend_weight"])
+        + float(st.session_state["hedge_fund_weight"])
+        + float(st.session_state["alternative_income_weight"])
+        + float(st.session_state["stable_income_weight"])
+    )
+
+
 def get_bucket_display_name(bucket_name):
     if bucket_name == "Global Growth":
         return get_growth_sleeve_config()["first_name"]
@@ -8343,22 +8588,7 @@ if page == "Overview":
     # LIVE MODEL HEALTH / STATUS
     # =================================================
 
-    overview_total_weight = (
-        (
-            st.session_state["external_growth_1_weight"]
-            + st.session_state["external_growth_2_weight"]
-            if use_external_growth_funds()
-            else (
-                st.session_state["global_growth_weight"]
-                + st.session_state["local_growth_weight"]
-            )
-        )
-        + st.session_state["global_dividend_weight"]
-        + st.session_state["local_dividend_weight"]
-        + st.session_state["hedge_fund_weight"]
-        + st.session_state["alternative_income_weight"]
-        + st.session_state["stable_income_weight"]
-    )
+    overview_total_weight = get_total_portfolio_weight()
 
     allocation_valid = (
         abs(
@@ -8569,29 +8799,35 @@ elif page == "Portfolio":
         ext1, ext2 = st.columns(2)
 
         with ext1:
-            st.text_input(
-                "External Growth Fund 1 Name",
+            persistent_text_input(
+                label="External Growth Fund 1 Name",
                 key="external_growth_1_name",
+                placeholder="Enter fund name",
             )
-            st.number_input(
-                "External Growth Fund 1 Allocation (%)",
+
+            persistent_number_input(
+                label="External Growth Fund 1 Allocation (%)",
+                key="external_growth_1_weight",
                 min_value=0.0,
                 max_value=100.0,
                 step=0.25,
-                key="external_growth_1_weight",
+                format="%.2f",
             )
 
         with ext2:
-            st.text_input(
-                "External Growth Fund 2 Name",
+            persistent_text_input(
+                label="External Growth Fund 2 Name",
                 key="external_growth_2_name",
+                placeholder="Enter fund name",
             )
-            st.number_input(
-                "External Growth Fund 2 Allocation (%)",
+
+            persistent_number_input(
+                label="External Growth Fund 2 Allocation (%)",
+                key="external_growth_2_weight",
                 min_value=0.0,
                 max_value=100.0,
                 step=0.25,
-                key="external_growth_2_weight",
+                format="%.2f",
             )
 
         st.caption(
@@ -8633,23 +8869,39 @@ elif page == "Portfolio":
 
         st.markdown("#### Growth Portfolios")
 
-        persistent_number_input(
-            label="Global Growth Portfolio (%)",
-            key="global_growth_weight",
-            min_value=0.0,
-            max_value=100.0,
-            step=0.25,
-            format="%.2f",
-        )
+        if use_external_growth_funds():
 
-        persistent_number_input(
-            label="Local Growth Portfolio (%)",
-            key="local_growth_weight",
-            min_value=0.0,
-            max_value=100.0,
-            step=0.25,
-            format="%.2f",
-        )
+            growth_config = get_growth_sleeve_config()
+
+            st.metric(
+                growth_config["first_name"],
+                f"{growth_config['first_weight']:.2f}%",
+            )
+
+            st.metric(
+                growth_config["second_name"],
+                f"{growth_config['second_weight']:.2f}%",
+            )
+
+        else:
+
+            persistent_number_input(
+                label="Global Growth Portfolio (%)",
+                key="global_growth_weight",
+                min_value=0.0,
+                max_value=100.0,
+                step=0.25,
+                format="%.2f",
+            )
+
+            persistent_number_input(
+                label="Local Growth Portfolio (%)",
+                key="local_growth_weight",
+                min_value=0.0,
+                max_value=100.0,
+                step=0.25,
+                format="%.2f",
+            )
 
         st.markdown("#### Dividend Portfolios")
 
@@ -8704,22 +8956,7 @@ elif page == "Portfolio":
             format="%.2f",
         )
 
-    total_weight = (
-        (
-            st.session_state["external_growth_1_weight"]
-            + st.session_state["external_growth_2_weight"]
-            if use_external_growth_funds()
-            else (
-                st.session_state["global_growth_weight"]
-                + st.session_state["local_growth_weight"]
-            )
-        )
-        + st.session_state["global_dividend_weight"]
-        + st.session_state["local_dividend_weight"]
-        + st.session_state["hedge_fund_weight"]
-        + st.session_state["alternative_income_weight"]
-        + st.session_state["stable_income_weight"]
-    )
+    total_weight = get_total_portfolio_weight()
 
     st.write("")
 
@@ -8755,14 +8992,16 @@ elif page == "Portfolio":
     st.write("")
     st.markdown("### Investment Allocation")
 
+    growth_config = get_growth_sleeve_config()
+
     portfolio_data = [
         (
-            "Global Growth Portfolio",
-            st.session_state["global_growth_weight"],
+            growth_config["first_name"],
+            growth_config["first_weight"],
         ),
         (
-            "Local Growth Portfolio",
-            st.session_state["local_growth_weight"],
+            growth_config["second_name"],
+            growth_config["second_weight"],
         ),
         (
             "Global Dividend Portfolio",
@@ -9428,23 +9667,29 @@ elif page == "Assumptions":
         a1, a2 = st.columns(2)
 
         with a1:
-            st.number_input(
-                f"{st.session_state.get('external_growth_1_name', 'External Growth Fund 1')} "
-                "Expected Capital Growth (%)",
+            persistent_number_input(
+                label=(
+                    f"{st.session_state.get('external_growth_1_name', 'External Growth Fund 1')} "
+                    "Expected Capital Growth (%)"
+                ),
+                key="external_growth_1_return",
                 min_value=-100.0,
                 max_value=100.0,
                 step=0.25,
-                key="external_growth_1_return",
+                format="%.2f",
             )
 
         with a2:
-            st.number_input(
-                f"{st.session_state.get('external_growth_2_name', 'External Growth Fund 2')} "
-                "Expected Capital Growth (%)",
+            persistent_number_input(
+                label=(
+                    f"{st.session_state.get('external_growth_2_name', 'External Growth Fund 2')} "
+                    "Expected Capital Growth (%)"
+                ),
+                key="external_growth_2_return",
                 min_value=-100.0,
                 max_value=100.0,
                 step=0.25,
-                key="external_growth_2_return",
+                format="%.2f",
             )
 
         st.divider()
@@ -9677,20 +9922,22 @@ elif page == "Assumptions":
 
     st.markdown("### Assumption Summary")
 
+    growth_config = get_growth_sleeve_config()
+
     assumption_rows = [
         {
-            "Portfolio": "SA Asset Management Global Growth Portfolio",
-            "Growth (%)": st.session_state["global_growth_return"],
+            "Portfolio": growth_config["first_name"],
+            "Growth (%)": growth_config["first_return"],
             "Dividend Yield (%)": 0.00,
             "Yield (%)": 0.00,
-            "Total Return (%)": st.session_state["global_growth_return"],
+            "Total Return (%)": growth_config["first_return"],
         },
         {
-            "Portfolio": "SA Asset Management Local Growth Portfolio",
-            "Growth (%)": st.session_state["local_growth_return"],
+            "Portfolio": growth_config["second_name"],
+            "Growth (%)": growth_config["second_return"],
             "Dividend Yield (%)": 0.00,
             "Yield (%)": 0.00,
-            "Total Return (%)": st.session_state["local_growth_return"],
+            "Total Return (%)": growth_config["second_return"],
         },
         {
             "Portfolio": "SA Asset Management Global Dividend Portfolio",
@@ -9757,14 +10004,14 @@ elif page == "Assumptions":
         [
             {
                 "Category": "Portfolio Allocation",
-                "Assumption": "Global Growth",
-                "Value": st.session_state["global_growth_weight"],
+                "Assumption": growth_config["first_name"],
+                "Value": growth_config["first_weight"],
                 "Unit": "%",
             },
             {
                 "Category": "Portfolio Allocation",
-                "Assumption": "Local Growth",
-                "Value": st.session_state["local_growth_weight"],
+                "Assumption": growth_config["second_name"],
+                "Value": growth_config["second_weight"],
                 "Unit": "%",
             },
             {
@@ -9799,8 +10046,14 @@ elif page == "Assumptions":
             },
             {
                 "Category": "Return",
-                "Assumption": "Global Growth Return",
-                "Value": st.session_state["global_growth_return"],
+                "Assumption": f"{growth_config['first_name']} Return",
+                "Value": growth_config["first_return"],
+                "Unit": "%",
+            },
+            {
+                "Category": "Return",
+                "Assumption": f"{growth_config['second_name']} Return",
+                "Value": growth_config["second_return"],
                 "Unit": "%",
             },
             {
@@ -9897,22 +10150,7 @@ elif page == "Projection":
         "assumptions and income strategy."
     )
 
-    total_weight = (
-        (
-            st.session_state["external_growth_1_weight"]
-            + st.session_state["external_growth_2_weight"]
-            if use_external_growth_funds()
-            else (
-                st.session_state["global_growth_weight"]
-                + st.session_state["local_growth_weight"]
-            )
-        )
-        + st.session_state["global_dividend_weight"]
-        + st.session_state["local_dividend_weight"]
-        + st.session_state["hedge_fund_weight"]
-        + st.session_state["alternative_income_weight"]
-        + st.session_state["stable_income_weight"]
-    )
+    total_weight = get_total_portfolio_weight()
 
     if abs(total_weight - 100.0) > 0.001:
 
@@ -10541,22 +10779,7 @@ elif page == "Calculations":
         "calculation table and interactive chart."
     )
 
-    total_weight = (
-        (
-            st.session_state["external_growth_1_weight"]
-            + st.session_state["external_growth_2_weight"]
-            if use_external_growth_funds()
-            else (
-                st.session_state["global_growth_weight"]
-                + st.session_state["local_growth_weight"]
-            )
-        )
-        + st.session_state["global_dividend_weight"]
-        + st.session_state["local_dividend_weight"]
-        + st.session_state["hedge_fund_weight"]
-        + st.session_state["alternative_income_weight"]
-        + st.session_state["stable_income_weight"]
-    )
+    total_weight = get_total_portfolio_weight()
 
     if abs(total_weight - 100.0) > 0.001:
 
@@ -14207,6 +14430,16 @@ elif page == "Optimiser":
 # =================================================
 
 elif page == "Report":
+
+    if use_external_growth_funds():
+        growth_config = get_growth_sleeve_config()
+        st.info(
+            "The report will use the selected External Growth Funds: "
+            f"{growth_config['first_name']} and "
+            f"{growth_config['second_name']}, including their current "
+            "allocations and return assumptions."
+        )
+
 
     st.markdown(
         '<div class="section-title">'
