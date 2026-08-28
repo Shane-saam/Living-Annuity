@@ -438,6 +438,13 @@ DEFAULTS = {
 
     "alternative_income_yield": 8.00,
     "stable_income_yield": 8.00,
+    "growth_structure": "SAAM Growth Portfolios",
+    "external_growth_1_name": "External Growth Fund 1",
+    "external_growth_2_name": "External Growth Fund 2",
+    "external_growth_1_weight": 0.00,
+    "external_growth_2_weight": 0.00,
+    "external_growth_1_return": 10.00,
+    "external_growth_2_return": 10.00,
 }
 
 
@@ -478,6 +485,13 @@ MODEL_KEYS = [
     "hedge_fund_return",
     "alternative_income_yield",
     "stable_income_yield",
+    "growth_structure",
+    "external_growth_1_name",
+    "external_growth_2_name",
+    "external_growth_1_weight",
+    "external_growth_2_weight",
+    "external_growth_1_return",
+    "external_growth_2_return",
 ]
 
 
@@ -710,13 +724,15 @@ def build_living_annuity_projection():
     # PORTFOLIO WEIGHTS
     # -------------------------------------------------
 
+    growth_config = get_growth_sleeve_config()
+
     w_global_growth = (
-        st.session_state["global_growth_weight"]
+        growth_config["first_weight"]
         / 100
     )
 
     w_local_growth = (
-        st.session_state["local_growth_weight"]
+        growth_config["second_weight"]
         / 100
     )
 
@@ -750,12 +766,12 @@ def build_living_annuity_projection():
     # -------------------------------------------------
 
     global_growth_return = (
-        st.session_state["global_growth_return"]
+        growth_config["first_return"]
         / 100
     )
 
     local_growth_return = (
-        st.session_state["local_growth_return"]
+        growth_config["second_return"]
         / 100
     )
 
@@ -1340,8 +1356,15 @@ def save_current_scenario(scenario_name):
 
     # Make sure allocation is valid before saving.
     total_weight = (
-        st.session_state["global_growth_weight"]
-        + st.session_state["local_growth_weight"]
+        (
+            st.session_state["external_growth_1_weight"]
+            + st.session_state["external_growth_2_weight"]
+            if use_external_growth_funds()
+            else (
+                st.session_state["global_growth_weight"]
+                + st.session_state["local_growth_weight"]
+            )
+        )
         + st.session_state["global_dividend_weight"]
         + st.session_state["local_dividend_weight"]
         + st.session_state["hedge_fund_weight"]
@@ -1768,8 +1791,8 @@ SAAM_CHARCOAL = "#11151c"
 SAAM_LIGHT_GREY = "#e9ecef"
 LOGO_PATH = Path("Assets/saam_logo.png")
 
-MODEL_VERSION = "1.2"
-MODEL_UPDATED = "25 August 2026"
+MODEL_VERSION = "1.3"
+MODEL_UPDATED = "28 August 2026"
 
 
 def format_rand(value):
@@ -7241,6 +7264,10 @@ def build_stress_test_results():
                     st.session_state["global_growth_return"] - 2.0,
                 "local_growth_return":
                     st.session_state["local_growth_return"] - 2.0,
+                "external_growth_1_return":
+                    st.session_state["external_growth_1_return"] - 2.0,
+                "external_growth_2_return":
+                    st.session_state["external_growth_2_return"] - 2.0,
                 "global_dividend_growth":
                     st.session_state["global_dividend_growth"] - 2.0,
                 "local_dividend_growth":
@@ -7257,6 +7284,10 @@ def build_stress_test_results():
                     st.session_state["global_growth_return"] - 4.0,
                 "local_growth_return":
                     st.session_state["local_growth_return"] - 4.0,
+                "external_growth_1_return":
+                    st.session_state["external_growth_1_return"] - 4.0,
+                "external_growth_2_return":
+                    st.session_state["external_growth_2_return"] - 4.0,
                 "global_dividend_growth":
                     st.session_state["global_dividend_growth"] - 4.0,
                 "local_dividend_growth":
@@ -7308,6 +7339,10 @@ def build_stress_test_results():
                     st.session_state["global_growth_return"] - 3.0,
                 "local_growth_return":
                     st.session_state["local_growth_return"] - 3.0,
+                "external_growth_1_return":
+                    st.session_state["external_growth_1_return"] - 3.0,
+                "external_growth_2_return":
+                    st.session_state["external_growth_2_return"] - 3.0,
                 "global_dividend_growth":
                     st.session_state["global_dividend_growth"] - 3.0,
                 "local_dividend_growth":
@@ -7786,9 +7821,7 @@ def build_calculation_excel_export(
             )
 
             safe_sheet = (
-                definition[
-                    "display_name"
-                ][:31]
+                get_bucket_display_name(selected_bucket)[:31]
             )
 
             bucket_df.to_excel(
@@ -7915,6 +7948,124 @@ def build_client_suitability_summary(
                 ].sum()
             ),
     }
+
+
+
+
+# =================================================
+# GROWTH STRUCTURE HELPERS
+# =================================================
+
+def use_external_growth_funds():
+    return (
+        st.session_state.get(
+            "growth_structure",
+            "SAAM Growth Portfolios",
+        )
+        == "External Growth Funds"
+    )
+
+
+def get_growth_sleeve_config():
+    if use_external_growth_funds():
+        return {
+            "first_name":
+                st.session_state.get(
+                    "external_growth_1_name",
+                    "External Growth Fund 1",
+                ).strip()
+                or "External Growth Fund 1",
+            "second_name":
+                st.session_state.get(
+                    "external_growth_2_name",
+                    "External Growth Fund 2",
+                ).strip()
+                or "External Growth Fund 2",
+            "first_weight":
+                float(
+                    st.session_state.get(
+                        "external_growth_1_weight",
+                        0.0,
+                    )
+                ),
+            "second_weight":
+                float(
+                    st.session_state.get(
+                        "external_growth_2_weight",
+                        0.0,
+                    )
+                ),
+            "first_return":
+                float(
+                    st.session_state.get(
+                        "external_growth_1_return",
+                        10.0,
+                    )
+                ),
+            "second_return":
+                float(
+                    st.session_state.get(
+                        "external_growth_2_return",
+                        10.0,
+                    )
+                ),
+            "mode":
+                "External Growth Funds",
+        }
+
+    return {
+        "first_name":
+            "SAAM Global Growth Portfolio",
+        "second_name":
+            "SAAM Local Growth Portfolio",
+        "first_weight":
+            float(
+                st.session_state.get(
+                    "global_growth_weight",
+                    0.0,
+                )
+            ),
+        "second_weight":
+            float(
+                st.session_state.get(
+                    "local_growth_weight",
+                    0.0,
+                )
+            ),
+        "first_return":
+            float(
+                st.session_state.get(
+                    "global_growth_return",
+                    0.0,
+                )
+            ),
+        "second_return":
+            float(
+                st.session_state.get(
+                    "local_growth_return",
+                    0.0,
+                )
+            ),
+        "mode":
+            "SAAM Growth Portfolios",
+    }
+
+
+def sync_growth_structure_weights():
+    if use_external_growth_funds():
+        st.session_state["global_growth_weight"] = 0.0
+        st.session_state["local_growth_weight"] = 0.0
+    else:
+        st.session_state["external_growth_1_weight"] = 0.0
+        st.session_state["external_growth_2_weight"] = 0.0
+
+
+def get_bucket_display_name(bucket_name):
+    if bucket_name == "Global Growth":
+        return get_growth_sleeve_config()["first_name"]
+    if bucket_name == "Local Growth":
+        return get_growth_sleeve_config()["second_name"]
+    return BUCKET_DEFINITIONS[bucket_name]["display_name"]
 
 
 
@@ -8193,8 +8344,15 @@ if page == "Overview":
     # =================================================
 
     overview_total_weight = (
-        st.session_state["global_growth_weight"]
-        + st.session_state["local_growth_weight"]
+        (
+            st.session_state["external_growth_1_weight"]
+            + st.session_state["external_growth_2_weight"]
+            if use_external_growth_funds()
+            else (
+                st.session_state["global_growth_weight"]
+                + st.session_state["local_growth_weight"]
+            )
+        )
         + st.session_state["global_dividend_weight"]
         + st.session_state["local_dividend_weight"]
         + st.session_state["hedge_fund_weight"]
@@ -8373,6 +8531,80 @@ if page == "Overview":
 
 elif page == "Portfolio":
 
+    st.markdown("### Growth Portfolio Structure")
+
+    selected_growth_structure = st.radio(
+        "Select the Growth Portfolio structure",
+        ["SAAM Growth Portfolios", "External Growth Funds"],
+        index=(
+            1
+            if st.session_state.get(
+                "growth_structure",
+                "SAAM Growth Portfolios",
+            )
+            == "External Growth Funds"
+            else 0
+        ),
+        horizontal=True,
+        key="_growth_structure_selector",
+    )
+
+    if (
+        st.session_state.get(
+            "growth_structure",
+            "SAAM Growth Portfolios",
+        )
+        != selected_growth_structure
+    ):
+        st.session_state["growth_structure"] = selected_growth_structure
+        sync_growth_structure_weights()
+
+    if use_external_growth_funds():
+        st.info(
+            "The SA Asset Management Global Growth and Local Growth portfolios "
+            "are replaced by two adviser-selected Growth funds. Return assumptions "
+            "for these funds are adviser-selected modelling assumptions."
+        )
+
+        ext1, ext2 = st.columns(2)
+
+        with ext1:
+            st.text_input(
+                "External Growth Fund 1 Name",
+                key="external_growth_1_name",
+            )
+            st.number_input(
+                "External Growth Fund 1 Allocation (%)",
+                min_value=0.0,
+                max_value=100.0,
+                step=0.25,
+                key="external_growth_1_weight",
+            )
+
+        with ext2:
+            st.text_input(
+                "External Growth Fund 2 Name",
+                key="external_growth_2_name",
+            )
+            st.number_input(
+                "External Growth Fund 2 Allocation (%)",
+                min_value=0.0,
+                max_value=100.0,
+                step=0.25,
+                key="external_growth_2_weight",
+            )
+
+        st.caption(
+            "Global Growth and Local Growth are automatically set to 0% "
+            "while External Growth Funds are selected."
+        )
+    else:
+        st.caption(
+            "The standard SA Asset Management Global Growth and Local Growth "
+            "portfolios are active."
+        )
+
+
     st.markdown(
         '<div class="section-title">'
         'Portfolio Allocation'
@@ -8473,8 +8705,15 @@ elif page == "Portfolio":
         )
 
     total_weight = (
-        st.session_state["global_growth_weight"]
-        + st.session_state["local_growth_weight"]
+        (
+            st.session_state["external_growth_1_weight"]
+            + st.session_state["external_growth_2_weight"]
+            if use_external_growth_funds()
+            else (
+                st.session_state["global_growth_weight"]
+                + st.session_state["local_growth_weight"]
+            )
+        )
         + st.session_state["global_dividend_weight"]
         + st.session_state["local_dividend_weight"]
         + st.session_state["hedge_fund_weight"]
@@ -9179,6 +9418,38 @@ elif page == "Income Strategy":
 
 elif page == "Assumptions":
 
+    if use_external_growth_funds():
+        st.markdown("### External Growth Fund Assumptions")
+        st.caption(
+            "These assumptions replace the SAAM Global Growth and Local Growth "
+            "return assumptions while External Growth Funds are selected."
+        )
+
+        a1, a2 = st.columns(2)
+
+        with a1:
+            st.number_input(
+                f"{st.session_state.get('external_growth_1_name', 'External Growth Fund 1')} "
+                "Expected Capital Growth (%)",
+                min_value=-100.0,
+                max_value=100.0,
+                step=0.25,
+                key="external_growth_1_return",
+            )
+
+        with a2:
+            st.number_input(
+                f"{st.session_state.get('external_growth_2_name', 'External Growth Fund 2')} "
+                "Expected Capital Growth (%)",
+                min_value=-100.0,
+                max_value=100.0,
+                step=0.25,
+                key="external_growth_2_return",
+            )
+
+        st.divider()
+
+
     st.markdown(
         '<div class="section-title">'
         'Investment Assumptions'
@@ -9627,8 +9898,15 @@ elif page == "Projection":
     )
 
     total_weight = (
-        st.session_state["global_growth_weight"]
-        + st.session_state["local_growth_weight"]
+        (
+            st.session_state["external_growth_1_weight"]
+            + st.session_state["external_growth_2_weight"]
+            if use_external_growth_funds()
+            else (
+                st.session_state["global_growth_weight"]
+                + st.session_state["local_growth_weight"]
+            )
+        )
         + st.session_state["global_dividend_weight"]
         + st.session_state["local_dividend_weight"]
         + st.session_state["hedge_fund_weight"]
@@ -10264,8 +10542,15 @@ elif page == "Calculations":
     )
 
     total_weight = (
-        st.session_state["global_growth_weight"]
-        + st.session_state["local_growth_weight"]
+        (
+            st.session_state["external_growth_1_weight"]
+            + st.session_state["external_growth_2_weight"]
+            if use_external_growth_funds()
+            else (
+                st.session_state["global_growth_weight"]
+                + st.session_state["local_growth_weight"]
+            )
+        )
         + st.session_state["global_dividend_weight"]
         + st.session_state["local_dividend_weight"]
         + st.session_state["hedge_fund_weight"]
@@ -10395,11 +10680,7 @@ elif page == "Calculations":
             "Select Portfolio Sleeve",
             bucket_options,
             format_func=lambda value:
-                BUCKET_DEFINITIONS[
-                    value
-                ][
-                    "display_name"
-                ],
+                get_bucket_display_name(value),
             key="calculation_bucket_selector",
         )
 
@@ -10417,7 +10698,7 @@ elif page == "Calculations":
         )
 
         st.markdown(
-            f"## {definition['display_name']}"
+            f"## {get_bucket_display_name(selected_bucket)}"
         )
 
         # =============================================
@@ -10497,9 +10778,7 @@ elif page == "Calculations":
         bucket_chart = (
             create_bucket_calculation_chart(
                 bucket_df,
-                definition[
-                    "display_name"
-                ],
+                get_bucket_display_name(selected_bucket),
                 definition[
                     "type"
                 ],
@@ -10656,9 +10935,7 @@ elif page == "Calculations":
             )
 
             with st.expander(
-                bucket_definition[
-                    "display_name"
-                ],
+                bucket_get_bucket_display_name(selected_bucket),
                 expanded=(
                     bucket_name
                     == selected_bucket
