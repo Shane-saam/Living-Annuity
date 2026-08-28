@@ -76,6 +76,7 @@ def create_long_term_portfolio_chart(projection_df):
             "Year",
             "Global Growth",
             "Local Growth",
+            "External Growth 3",
             "Global Dividend",
             "Local Dividend",
             "Hedge Funds",
@@ -441,10 +442,13 @@ DEFAULTS = {
     "growth_structure": "SAAM Growth Portfolios",
     "external_growth_1_name": "External Growth Fund 1",
     "external_growth_2_name": "External Growth Fund 2",
+    "external_growth_3_name": "External Growth Fund 3",
     "external_growth_1_weight": 0.00,
     "external_growth_2_weight": 0.00,
+    "external_growth_3_weight": 0.00,
     "external_growth_1_return": 0.00,
     "external_growth_2_return": 0.00,
+    "external_growth_3_return": 0.00,
 }
 
 
@@ -488,10 +492,13 @@ MODEL_KEYS = [
     "growth_structure",
     "external_growth_1_name",
     "external_growth_2_name",
+    "external_growth_3_name",
     "external_growth_1_weight",
     "external_growth_2_weight",
+    "external_growth_3_weight",
     "external_growth_1_return",
     "external_growth_2_return",
+    "external_growth_3_return",
 ]
 
 
@@ -655,71 +662,351 @@ def _fund_from_equal_pair(required_amount, first_balance, second_balance, epsilo
     }
 
 
+def _fund_from_equal_group(
+    required_amount,
+    balances,
+    epsilon=TOPUP_EPSILON,
+):
+    """
+    Fund a requirement equally across all active balances.
+
+    If one fund cannot meet its equal share, it is exhausted and the
+    remaining shortfall is redistributed equally across the remaining
+    funds with available capital. This repeats until the requirement is
+    met or all balances are exhausted.
+    """
+
+    required_amount = max(
+        0.0,
+        float(required_amount),
+    )
+
+    cleaned = {
+        key: _clean_capital(
+            value,
+            epsilon,
+        )
+        for key, value in balances.items()
+    }
+
+    withdrawals = {
+        key: 0.0
+        for key in cleaned
+    }
+
+    remaining = required_amount
+
+    active = [
+        key
+        for key, balance in cleaned.items()
+        if balance > epsilon
+    ]
+
+    while (
+        remaining > epsilon
+        and active
+    ):
+
+        equal_share = (
+            remaining
+            / len(active)
+        )
+
+        round_funded = 0.0
+
+        for key in list(active):
+
+            capacity = (
+                cleaned[key]
+                - withdrawals[key]
+            )
+
+            amount = min(
+                capacity,
+                equal_share,
+            )
+
+            withdrawals[key] += amount
+            round_funded += amount
+
+        remaining = max(
+            0.0,
+            remaining
+            - round_funded,
+        )
+
+        active = [
+            key
+            for key in active
+            if (
+                cleaned[key]
+                - withdrawals[key]
+            )
+            > epsilon
+        ]
+
+        if round_funded <= epsilon:
+            break
+
+    ending_balances = {
+        key: _clean_capital(
+            cleaned[key]
+            - withdrawals[key],
+            epsilon,
+        )
+        for key in cleaned
+    }
+
+    funded = sum(
+        withdrawals.values()
+    )
+
+    unfunded = max(
+        0.0,
+        required_amount
+        - funded,
+    )
+
+    if unfunded <= epsilon:
+        unfunded = 0.0
+
+    return {
+        "funded": funded,
+        "withdrawals": withdrawals,
+        "balances": ending_balances,
+        "unfunded": unfunded,
+    }
+
+
 def fund_income_topup_waterfall(
     required_topup,
     hedge_fund,
     global_growth,
     local_growth,
+    external_growth_3,
     global_dividend,
     local_dividend,
     epsilon=TOPUP_EPSILON,
 ):
-    required_topup = max(0.0, float(required_topup))
-    hedge_fund = _clean_capital(hedge_fund, epsilon)
-    global_growth = _clean_capital(global_growth, epsilon)
-    local_growth = _clean_capital(local_growth, epsilon)
-    global_dividend = _clean_capital(global_dividend, epsilon)
-    local_dividend = _clean_capital(local_dividend, epsilon)
+    """
+    Need-based Income Fund funding waterfall.
+
+    1. Hedge Fund
+    2. Active Growth sleeves, equally
+       - SAAM mode: Global Growth + Local Growth
+       - External mode: External Growth Funds 1, 2 and 3 with non-zero capital
+    3. Global Dividend + Local Dividend, equally
+
+    An inactive third Growth fund has a zero balance and therefore does not
+    participate in the equal Growth-tier funding split.
+    """
+
+    required_topup = max(
+        0.0,
+        float(required_topup),
+    )
+
+    hedge_fund = _clean_capital(
+        hedge_fund,
+        epsilon,
+    )
+
+    global_growth = _clean_capital(
+        global_growth,
+        epsilon,
+    )
+
+    local_growth = _clean_capital(
+        local_growth,
+        epsilon,
+    )
+
+    external_growth_3 = _clean_capital(
+        external_growth_3,
+        epsilon,
+    )
+
+    global_dividend = _clean_capital(
+        global_dividend,
+        epsilon,
+    )
+
+    local_dividend = _clean_capital(
+        local_dividend,
+        epsilon,
+    )
+
     remaining = required_topup
 
     withdrawals = {
         "Hedge Fund": 0.0,
         "Global Growth": 0.0,
         "Local Growth": 0.0,
+        "External Growth 3": 0.0,
         "Global Dividend": 0.0,
         "Local Dividend": 0.0,
     }
 
-    hedge_withdrawal = min(hedge_fund, remaining)
-    hedge_fund = _clean_capital(hedge_fund - hedge_withdrawal, epsilon)
-    withdrawals["Hedge Fund"] = hedge_withdrawal
-    remaining = max(0.0, remaining - hedge_withdrawal)
+    # Tier 1: Hedge Fund
+    hedge_withdrawal = min(
+        hedge_fund,
+        remaining,
+    )
 
+    hedge_fund = _clean_capital(
+        hedge_fund
+        - hedge_withdrawal,
+        epsilon,
+    )
+
+    withdrawals[
+        "Hedge Fund"
+    ] = hedge_withdrawal
+
+    remaining = max(
+        0.0,
+        remaining
+        - hedge_withdrawal,
+    )
+
+    # Tier 2: all active Growth sleeves equally
     if remaining > epsilon:
-        growth_result = _fund_from_equal_pair(
-            remaining, global_growth, local_growth, epsilon
-        )
-        withdrawals["Global Growth"] = growth_result["first_withdrawal"]
-        withdrawals["Local Growth"] = growth_result["second_withdrawal"]
-        global_growth = growth_result["first_balance"]
-        local_growth = growth_result["second_balance"]
-        remaining = growth_result["unfunded"]
 
+        growth_result = (
+            _fund_from_equal_group(
+                required_amount=remaining,
+                balances={
+                    "Global Growth":
+                        global_growth,
+                    "Local Growth":
+                        local_growth,
+                    "External Growth 3":
+                        external_growth_3,
+                },
+                epsilon=epsilon,
+            )
+        )
+
+        for key in [
+            "Global Growth",
+            "Local Growth",
+            "External Growth 3",
+        ]:
+            withdrawals[
+                key
+            ] = growth_result[
+                "withdrawals"
+            ][
+                key
+            ]
+
+        global_growth = growth_result[
+            "balances"
+        ][
+            "Global Growth"
+        ]
+
+        local_growth = growth_result[
+            "balances"
+        ][
+            "Local Growth"
+        ]
+
+        external_growth_3 = growth_result[
+            "balances"
+        ][
+            "External Growth 3"
+        ]
+
+        remaining = growth_result[
+            "unfunded"
+        ]
+
+    # Tier 3: Dividend capital equally
     if remaining > epsilon:
-        dividend_result = _fund_from_equal_pair(
-            remaining, global_dividend, local_dividend, epsilon
-        )
-        withdrawals["Global Dividend"] = dividend_result["first_withdrawal"]
-        withdrawals["Local Dividend"] = dividend_result["second_withdrawal"]
-        global_dividend = dividend_result["first_balance"]
-        local_dividend = dividend_result["second_balance"]
-        remaining = dividend_result["unfunded"]
 
-    total_funded = min(sum(withdrawals.values()), required_topup)
-    unfunded = max(0.0, required_topup - total_funded)
+        dividend_result = (
+            _fund_from_equal_group(
+                required_amount=remaining,
+                balances={
+                    "Global Dividend":
+                        global_dividend,
+                    "Local Dividend":
+                        local_dividend,
+                },
+                epsilon=epsilon,
+            )
+        )
+
+        withdrawals[
+            "Global Dividend"
+        ] = dividend_result[
+            "withdrawals"
+        ][
+            "Global Dividend"
+        ]
+
+        withdrawals[
+            "Local Dividend"
+        ] = dividend_result[
+            "withdrawals"
+        ][
+            "Local Dividend"
+        ]
+
+        global_dividend = dividend_result[
+            "balances"
+        ][
+            "Global Dividend"
+        ]
+
+        local_dividend = dividend_result[
+            "balances"
+        ][
+            "Local Dividend"
+        ]
+
+        remaining = dividend_result[
+            "unfunded"
+        ]
+
+    total_funded = min(
+        sum(
+            withdrawals.values()
+        ),
+        required_topup,
+    )
+
+    unfunded = max(
+        0.0,
+        required_topup
+        - total_funded,
+    )
+
     if unfunded <= epsilon:
         unfunded = 0.0
 
     return {
-        "required_topup": required_topup,
-        "funded_topup": total_funded,
-        "unfunded_topup": unfunded,
-        "hedge_fund": hedge_fund,
-        "global_growth": global_growth,
-        "local_growth": local_growth,
-        "global_dividend": global_dividend,
-        "local_dividend": local_dividend,
-        "withdrawals": withdrawals,
+        "required_topup":
+            required_topup,
+        "funded_topup":
+            total_funded,
+        "unfunded_topup":
+            unfunded,
+        "hedge_fund":
+            hedge_fund,
+        "global_growth":
+            global_growth,
+        "local_growth":
+            local_growth,
+        "external_growth_3":
+            external_growth_3,
+        "global_dividend":
+            global_dividend,
+        "local_dividend":
+            local_dividend,
+        "withdrawals":
+            withdrawals,
     }
 
 
@@ -739,7 +1026,7 @@ def build_living_annuity_projection():
     - Withdrawals are paid from the income bucket.
     - The withdrawal schedule changes after Year 5.
     - The income bucket is topped up only when it cannot fund the scheduled withdrawal.
-    - Top-ups follow Hedge Fund -> Growth pair -> Dividend pair.
+    - Top-ups follow Hedge Fund -> active Growth sleeves -> Dividend pair.
     """
     # -------------------------------------------------
     # CORE INPUTS
@@ -766,6 +1053,11 @@ def build_living_annuity_projection():
 
     w_local_growth = (
         growth_config["second_weight"]
+        / 100
+    )
+
+    w_external_growth_3 = (
+        growth_config["third_weight"]
         / 100
     )
 
@@ -805,6 +1097,11 @@ def build_living_annuity_projection():
 
     local_growth_return = (
         growth_config["second_return"]
+        / 100
+    )
+
+    external_growth_3_return = (
+        growth_config["third_return"]
         / 100
     )
 
@@ -881,6 +1178,11 @@ def build_living_annuity_projection():
         * w_local_growth
     )
 
+    external_growth_3 = (
+        initial_investment
+        * w_external_growth_3
+    )
+
     global_dividend = (
         initial_investment
         * w_global_dividend
@@ -954,6 +1256,7 @@ def build_living_annuity_projection():
     growth_dividend_bucket = (
         global_growth
         + local_growth
+        + external_growth_3
         + global_dividend
         + local_dividend
     )
@@ -981,10 +1284,12 @@ def build_living_annuity_projection():
             "Top-up from Hedge Fund": 0.0,
             "Top-up from Global Growth": 0.0,
             "Top-up from Local Growth": 0.0,
+            "Top-up from External Growth 3": 0.0,
             "Top-up from Global Dividend": 0.0,
             "Top-up from Local Dividend": 0.0,
             "Global Growth": global_growth,
             "Local Growth": local_growth,
+            "External Growth 3": external_growth_3,
             "Global Dividend": global_dividend,
             "Local Dividend": local_dividend,
             "Stable Income": stable_income,
@@ -1026,6 +1331,11 @@ def build_living_annuity_projection():
             + annual_return_adjustment
         )
 
+        effective_external_growth_3_return = (
+            external_growth_3_return
+            + annual_return_adjustment
+        )
+
         effective_global_dividend_growth = (
             global_dividend_growth
             + annual_return_adjustment
@@ -1049,6 +1359,11 @@ def build_living_annuity_projection():
         local_growth_end = (
             local_growth
             * (1 + effective_local_growth_return)
+        )
+
+        external_growth_3_end = (
+            external_growth_3
+            * (1 + effective_external_growth_3_return)
         )
 
         global_dividend_end = (
@@ -1187,6 +1502,7 @@ def build_living_annuity_projection():
             hedge_fund=hedge_fund_end,
             global_growth=global_growth_end,
             local_growth=local_growth_end,
+            external_growth_3=external_growth_3_end,
             global_dividend=global_dividend_end,
             local_dividend=local_dividend_end,
         )
@@ -1218,6 +1534,12 @@ def build_living_annuity_projection():
         local_growth = (
             topup_result[
                 "local_growth"
+            ]
+        )
+
+        external_growth_3 = (
+            topup_result[
+                "external_growth_3"
             ]
         )
 
@@ -1281,6 +1603,7 @@ def build_living_annuity_projection():
         growth_dividend_bucket_after_topup = (
             global_growth
             + local_growth
+            + external_growth_3
             + global_dividend
             + local_dividend
         )
@@ -1331,10 +1654,12 @@ def build_living_annuity_projection():
                 "Top-up from Hedge Fund": topup_result["withdrawals"]["Hedge Fund"],
                 "Top-up from Global Growth": topup_result["withdrawals"]["Global Growth"],
                 "Top-up from Local Growth": topup_result["withdrawals"]["Local Growth"],
+                "Top-up from External Growth 3": topup_result["withdrawals"]["External Growth 3"],
                 "Top-up from Global Dividend": topup_result["withdrawals"]["Global Dividend"],
                 "Top-up from Local Dividend": topup_result["withdrawals"]["Local Dividend"],
                 "Global Growth": global_growth,
                 "Local Growth": local_growth,
+                "External Growth 3": external_growth_3,
                 "Global Dividend": global_dividend,
                 "Local Dividend": local_dividend,
                 "Stable Income": stable_income,
@@ -1809,7 +2134,7 @@ SAAM_CHARCOAL = "#11151c"
 SAAM_LIGHT_GREY = "#e9ecef"
 LOGO_PATH = Path("Assets/saam_logo.png")
 
-MODEL_VERSION = "1.3.2"
+MODEL_VERSION = "1.4"
 MODEL_UPDATED = "28 August 2026"
 
 
@@ -2254,7 +2579,7 @@ def create_income_sustainability_chart(projection_df):
 
 def get_report_growth_config(inputs):
     """
-    Resolve the active Growth structure from the report/scenario inputs.
+    Resolve the active Growth structure from report/scenario inputs.
     """
 
     mode = inputs.get(
@@ -2263,6 +2588,7 @@ def get_report_growth_config(inputs):
     )
 
     if mode == "External Growth Funds":
+
         return {
             "first_name":
                 str(
@@ -2280,6 +2606,14 @@ def get_report_growth_config(inputs):
                     )
                 ).strip()
                 or "External Growth Fund 2",
+            "third_name":
+                str(
+                    inputs.get(
+                        "external_growth_3_name",
+                        "External Growth Fund 3",
+                    )
+                ).strip()
+                or "External Growth Fund 3",
             "first_weight":
                 float(
                     inputs.get(
@@ -2291,6 +2625,13 @@ def get_report_growth_config(inputs):
                 float(
                     inputs.get(
                         "external_growth_2_weight",
+                        0.0,
+                    )
+                ),
+            "third_weight":
+                float(
+                    inputs.get(
+                        "external_growth_3_weight",
                         0.0,
                     )
                 ),
@@ -2308,13 +2649,24 @@ def get_report_growth_config(inputs):
                         0.0,
                     )
                 ),
+            "third_return":
+                float(
+                    inputs.get(
+                        "external_growth_3_return",
+                        0.0,
+                    )
+                ),
             "first_geography":
                 "Client selected",
             "second_geography":
                 "Client selected",
+            "third_geography":
+                "Client selected",
             "first_benchmark":
                 "Fund specific",
             "second_benchmark":
+                "Fund specific",
+            "third_benchmark":
                 "Fund specific",
         }
 
@@ -2323,6 +2675,8 @@ def get_report_growth_config(inputs):
             "SA Asset Management Global Growth Portfolio",
         "second_name":
             "SA Asset Management Local Growth Portfolio",
+        "third_name":
+            "External Growth Fund 3",
         "first_weight":
             float(
                 inputs.get(
@@ -2337,6 +2691,8 @@ def get_report_growth_config(inputs):
                     0.0,
                 )
             ),
+        "third_weight":
+            0.0,
         "first_return":
             float(
                 inputs.get(
@@ -2351,15 +2707,22 @@ def get_report_growth_config(inputs):
                     0.0,
                 )
             ),
+        "third_return":
+            0.0,
         "first_geography":
             "Worldwide",
         "second_geography":
             "South Africa",
+        "third_geography":
+            "Client selected",
         "first_benchmark":
             "MSCI World Index",
         "second_benchmark":
             "FTSE/JSE Capped SWIX All Share",
+        "third_benchmark":
+            "Fund specific",
     }
+
 
 
 def build_report_summary(inputs, projection_df):
@@ -2410,6 +2773,10 @@ def build_report_summary(inputs, projection_df):
             report_growth["second_weight"],
         ),
         (
+            report_growth["third_name"],
+            report_growth["third_weight"],
+        ),
+        (
             "SA Asset Management Global Dividend Portfolio",
             inputs["global_dividend_weight"],
         ),
@@ -2455,6 +2822,12 @@ def build_report_summary(inputs, projection_df):
         {
             "Portfolio": report_growth["second_name"],
             "Growth (%)": report_growth["second_return"],
+            "Dividend Yield (%)": 0.0,
+            "Income Yield (%)": 0.0,
+        },
+        {
+            "Portfolio": report_growth["third_name"],
+            "Growth (%)": report_growth["third_return"],
             "Dividend Yield (%)": 0.0,
             "Income Yield (%)": 0.0,
         },
@@ -2879,8 +3252,8 @@ def build_stress_test_results_for_inputs(inputs):
 
 def get_proposal_investment_parameters(inputs):
     """
-    Return the client-specific investment parameter rows used in the
-    proposal. Growth rows dynamically reflect the selected Growth structure.
+    Client-specific proposal investment parameters.
+    All active external Growth funds are included automatically.
     """
 
     initial = float(
@@ -2912,6 +3285,42 @@ def get_proposal_investment_parameters(inputs):
         },
         {
             "Portfolio":
+                report_growth["second_name"],
+            "Allocation":
+                report_growth["second_weight"],
+            "Amount":
+                initial
+                * report_growth["second_weight"]
+                / 100,
+            "Geography":
+                report_growth["second_geography"],
+            "Risk Profile":
+                "Growth",
+            "Term":
+                "7+ years",
+            "Benchmark":
+                report_growth["second_benchmark"],
+        },
+        {
+            "Portfolio":
+                report_growth["third_name"],
+            "Allocation":
+                report_growth["third_weight"],
+            "Amount":
+                initial
+                * report_growth["third_weight"]
+                / 100,
+            "Geography":
+                report_growth["third_geography"],
+            "Risk Profile":
+                "Growth",
+            "Term":
+                "7+ years",
+            "Benchmark":
+                report_growth["third_benchmark"],
+        },
+        {
+            "Portfolio":
                 "SA Asset Management Global Dividend Portfolio",
             "Allocation":
                 float(
@@ -2931,24 +3340,6 @@ def get_proposal_investment_parameters(inputs):
                 "7+ years",
             "Benchmark":
                 "S&P Global Dividend Aristocrats",
-        },
-        {
-            "Portfolio":
-                report_growth["second_name"],
-            "Allocation":
-                report_growth["second_weight"],
-            "Amount":
-                initial
-                * report_growth["second_weight"]
-                / 100,
-            "Geography":
-                report_growth["second_geography"],
-            "Risk Profile":
-                "Growth",
-            "Term":
-                "7+ years",
-            "Benchmark":
-                report_growth["second_benchmark"],
         },
         {
             "Portfolio":
@@ -6231,6 +6622,7 @@ def build_model_audit_table(projection_df):
             + float(row["Alternative Income"])
             + float(row["Global Growth"])
             + float(row["Local Growth"])
+            + float(row.get("External Growth 3", 0.0))
             + float(row["Global Dividend"])
             + float(row["Local Dividend"])
             + float(row["Hedge Funds"])
@@ -6249,6 +6641,7 @@ def build_model_audit_table(projection_df):
             float(row["Top-up from Hedge Fund"])
             + float(row["Top-up from Global Growth"])
             + float(row["Top-up from Local Growth"])
+            + float(row.get("Top-up from External Growth 3", 0.0))
             + float(row["Top-up from Global Dividend"])
             + float(row["Top-up from Local Dividend"])
         )
@@ -6296,6 +6689,13 @@ BUCKET_DEFINITIONS = {
         "growth_key": "local_growth_return",
         "topup_column": "Top-up from Local Growth",
         "display_name": "Local Growth Portfolio",
+    },
+    "External Growth 3": {
+        "type": "growth",
+        "balance_column": "External Growth 3",
+        "growth_key": "external_growth_3_return",
+        "topup_column": "Top-up from External Growth 3",
+        "display_name": "External Growth Fund 3",
     },
     "Global Dividend": {
         "type": "dividend",
@@ -6975,6 +7375,7 @@ def get_capital_exhaustion_years(projection_df):
         ("Hedge Funds", "Hedge Funds"),
         ("Global Growth", "Global Growth"),
         ("Local Growth", "Local Growth"),
+        ("External Growth 3", get_growth_sleeve_config()["third_name"]),
         ("Global Dividend", "Global Dividend"),
         ("Local Dividend", "Local Dividend"),
     ]:
@@ -7047,6 +7448,16 @@ def build_risk_warnings(projection_df):
             projection_df[
                 "Top-up from Local Growth"
             ] > TOPUP_EPSILON
+        )
+        | (
+            projection_df.get(
+                "Top-up from External Growth 3",
+                pd.Series(
+                    0.0,
+                    index=projection_df.index,
+                ),
+            )
+            > TOPUP_EPSILON
         )
     ]
 
@@ -7161,8 +7572,8 @@ def build_contribution_analysis(projection_df):
                 ]
             )
             * (
-                st.session_state[
-                    "global_growth_return"
+                get_growth_sleeve_config()[
+                    "first_return"
                 ]
                 / 100
             )
@@ -7172,8 +7583,20 @@ def build_contribution_analysis(projection_df):
                 ]
             )
             * (
-                st.session_state[
-                    "local_growth_return"
+                get_growth_sleeve_config()[
+                    "second_return"
+                ]
+                / 100
+            )
+            + float(
+                previous_row.get(
+                    "External Growth 3",
+                    0.0,
+                )
+            )
+            * (
+                get_growth_sleeve_config()[
+                    "third_return"
                 ]
                 / 100
             )
@@ -7495,6 +7918,8 @@ def build_stress_test_results():
                     st.session_state["external_growth_1_return"] - 2.0,
                 "external_growth_2_return":
                     st.session_state["external_growth_2_return"] - 2.0,
+                "external_growth_3_return":
+                    st.session_state["external_growth_3_return"] - 2.0,
                 "global_dividend_growth":
                     st.session_state["global_dividend_growth"] - 2.0,
                 "local_dividend_growth":
@@ -7515,6 +7940,8 @@ def build_stress_test_results():
                     st.session_state["external_growth_1_return"] - 4.0,
                 "external_growth_2_return":
                     st.session_state["external_growth_2_return"] - 4.0,
+                "external_growth_3_return":
+                    st.session_state["external_growth_3_return"] - 4.0,
                 "global_dividend_growth":
                     st.session_state["global_dividend_growth"] - 4.0,
                 "local_dividend_growth":
@@ -7570,6 +7997,8 @@ def build_stress_test_results():
                     st.session_state["external_growth_1_return"] - 3.0,
                 "external_growth_2_return":
                     st.session_state["external_growth_2_return"] - 3.0,
+                "external_growth_3_return":
+                    st.session_state["external_growth_3_return"] - 3.0,
                 "global_dividend_growth":
                     st.session_state["global_dividend_growth"] - 3.0,
                 "local_dividend_growth":
@@ -8040,6 +8469,15 @@ def build_calculation_excel_export(
             BUCKET_DEFINITIONS.items()
         ):
 
+            if (
+                bucket_name == "External Growth 3"
+                and (
+                    not use_external_growth_funds()
+                    or get_growth_sleeve_config()["third_weight"] <= 0
+                )
+            ):
+                continue
+
             bucket_df = (
                 build_bucket_calculation_table(
                     projection_df,
@@ -8194,7 +8632,24 @@ def use_external_growth_funds():
 
 
 def get_growth_sleeve_config():
+    """
+    Return the active Growth structure.
+
+    SAAM mode:
+    - Global Growth
+    - Local Growth
+
+    External mode:
+    - External Growth Fund 1
+    - External Growth Fund 2
+    - External Growth Fund 3
+
+    All three external funds are optional. A fund with 0% allocation
+    remains inactive and does not participate in Growth-tier top-ups.
+    """
+
     if use_external_growth_funds():
+
         return {
             "first_name":
                 st.session_state.get(
@@ -8208,6 +8663,12 @@ def get_growth_sleeve_config():
                     "External Growth Fund 2",
                 ).strip()
                 or "External Growth Fund 2",
+            "third_name":
+                st.session_state.get(
+                    "external_growth_3_name",
+                    "External Growth Fund 3",
+                ).strip()
+                or "External Growth Fund 3",
             "first_weight":
                 float(
                     st.session_state.get(
@@ -8222,18 +8683,32 @@ def get_growth_sleeve_config():
                         0.0,
                     )
                 ),
+            "third_weight":
+                float(
+                    st.session_state.get(
+                        "external_growth_3_weight",
+                        0.0,
+                    )
+                ),
             "first_return":
                 float(
                     st.session_state.get(
                         "external_growth_1_return",
-                        10.0,
+                        0.0,
                     )
                 ),
             "second_return":
                 float(
                     st.session_state.get(
                         "external_growth_2_return",
-                        10.0,
+                        0.0,
+                    )
+                ),
+            "third_return":
+                float(
+                    st.session_state.get(
+                        "external_growth_3_return",
+                        0.0,
                     )
                 ),
             "mode":
@@ -8245,6 +8720,8 @@ def get_growth_sleeve_config():
             "SAAM Global Growth Portfolio",
         "second_name":
             "SAAM Local Growth Portfolio",
+        "third_name":
+            "External Growth Fund 3",
         "first_weight":
             float(
                 st.session_state.get(
@@ -8259,6 +8736,8 @@ def get_growth_sleeve_config():
                     0.0,
                 )
             ),
+        "third_weight":
+            0.0,
         "first_return":
             float(
                 st.session_state.get(
@@ -8273,6 +8752,8 @@ def get_growth_sleeve_config():
                     0.0,
                 )
             ),
+        "third_return":
+            0.0,
         "mode":
             "SAAM Growth Portfolios",
     }
@@ -8285,6 +8766,7 @@ def sync_growth_structure_weights():
     else:
         st.session_state["external_growth_1_weight"] = 0.0
         st.session_state["external_growth_2_weight"] = 0.0
+        st.session_state["external_growth_3_weight"] = 0.0
 
 
 def get_total_portfolio_weight():
@@ -8297,6 +8779,7 @@ def get_total_portfolio_weight():
     return (
         growth_config["first_weight"]
         + growth_config["second_weight"]
+        + growth_config["third_weight"]
         + float(st.session_state["global_dividend_weight"])
         + float(st.session_state["local_dividend_weight"])
         + float(st.session_state["hedge_fund_weight"])
@@ -8305,11 +8788,14 @@ def get_total_portfolio_weight():
     )
 
 
+
 def get_bucket_display_name(bucket_name):
     if bucket_name == "Global Growth":
         return get_growth_sleeve_config()["first_name"]
     if bucket_name == "Local Growth":
         return get_growth_sleeve_config()["second_name"]
+    if bucket_name == "External Growth 3":
+        return get_growth_sleeve_config()["third_name"]
     return BUCKET_DEFINITIONS[bucket_name]["display_name"]
 
 
@@ -8796,7 +9282,7 @@ elif page == "Portfolio":
             "for these funds are adviser-selected modelling assumptions."
         )
 
-        ext1, ext2 = st.columns(2)
+        ext1, ext2, ext3 = st.columns(3)
 
         with ext1:
             persistent_text_input(
@@ -8830,9 +9316,26 @@ elif page == "Portfolio":
                 format="%.2f",
             )
 
+        with ext3:
+            persistent_text_input(
+                label="External Growth Fund 3 Name",
+                key="external_growth_3_name",
+                placeholder="Enter fund name",
+            )
+
+            persistent_number_input(
+                label="External Growth Fund 3 Allocation (%)",
+                key="external_growth_3_weight",
+                min_value=0.0,
+                max_value=100.0,
+                step=0.25,
+                format="%.2f",
+            )
+
         st.caption(
-            "Global Growth and Local Growth are automatically set to 0% "
-            "while External Growth Funds are selected."
+            "All three External Growth Funds are optional. Funds with a 0% "
+            "allocation remain inactive. Global Growth and Local Growth are "
+            "automatically set to 0% while External Growth Funds are selected."
         )
     else:
         st.caption(
@@ -8882,6 +9385,15 @@ elif page == "Portfolio":
                 growth_config["second_name"],
                 f"{growth_config['second_weight']:.2f}%",
             )
+
+            if (
+                growth_config["third_weight"] > 0
+                or use_external_growth_funds()
+            ):
+                st.metric(
+                    growth_config["third_name"],
+                    f"{growth_config['third_weight']:.2f}%",
+                )
 
         else:
 
@@ -9002,6 +9514,10 @@ elif page == "Portfolio":
         (
             growth_config["second_name"],
             growth_config["second_weight"],
+        ),
+        (
+            growth_config["third_name"],
+            growth_config["third_weight"],
         ),
         (
             "Global Dividend Portfolio",
@@ -9664,7 +10180,7 @@ elif page == "Assumptions":
             "return assumptions while External Growth Funds are selected."
         )
 
-        a1, a2 = st.columns(2)
+        a1, a2, a3 = st.columns(3)
 
         with a1:
             persistent_number_input(
@@ -9691,6 +10207,24 @@ elif page == "Assumptions":
                 step=0.25,
                 format="%.2f",
             )
+
+        with a3:
+            persistent_number_input(
+                label=(
+                    f"{st.session_state.get('external_growth_3_name', 'External Growth Fund 3')} "
+                    "Expected Capital Growth (%)"
+                ),
+                key="external_growth_3_return",
+                min_value=-100.0,
+                max_value=100.0,
+                step=0.25,
+                format="%.2f",
+            )
+
+        st.caption(
+            "A 0% return assumption means no capital growth is assumed. "
+            "Only funds with a non-zero allocation participate in the projection."
+        )
 
         st.divider()
 
@@ -9940,6 +10474,13 @@ elif page == "Assumptions":
             "Total Return (%)": growth_config["second_return"],
         },
         {
+            "Portfolio": growth_config["third_name"],
+            "Growth (%)": growth_config["third_return"],
+            "Dividend Yield (%)": 0.00,
+            "Yield (%)": 0.00,
+            "Total Return (%)": growth_config["third_return"],
+        },
+        {
             "Portfolio": "SA Asset Management Global Dividend Portfolio",
             "Growth (%)": st.session_state["global_dividend_growth"],
             "Dividend Yield (%)": st.session_state["global_dividend_yield"],
@@ -10016,6 +10557,12 @@ elif page == "Assumptions":
             },
             {
                 "Category": "Portfolio Allocation",
+                "Assumption": growth_config["third_name"],
+                "Value": growth_config["third_weight"],
+                "Unit": "%",
+            },
+            {
+                "Category": "Portfolio Allocation",
                 "Assumption": "Global Dividend",
                 "Value": st.session_state["global_dividend_weight"],
                 "Unit": "%",
@@ -10054,6 +10601,12 @@ elif page == "Assumptions":
                 "Category": "Return",
                 "Assumption": f"{growth_config['second_name']} Return",
                 "Value": growth_config["second_return"],
+                "Unit": "%",
+            },
+            {
+                "Category": "Return",
+                "Assumption": f"{growth_config['third_name']} Return",
+                "Value": growth_config["third_return"],
                 "Unit": "%",
             },
             {
@@ -10602,6 +11155,7 @@ elif page == "Projection":
                     "Top-up from Hedge Fund",
                     "Top-up from Global Growth",
                     "Top-up from Local Growth",
+                    "Top-up from External Growth 3",
                     "Top-up from Global Dividend",
                     "Top-up from Local Dividend",
                 ]
@@ -10898,6 +11452,16 @@ elif page == "Calculations":
             "Stable Income",
             "Alternative Income",
         ]
+
+        if (
+            not use_external_growth_funds()
+            or get_growth_sleeve_config()["third_weight"] <= 0
+        ):
+            bucket_options = [
+                bucket
+                for bucket in bucket_options
+                if bucket != "External Growth 3"
+            ]
 
         selected_bucket = st.selectbox(
             "Select Portfolio Sleeve",
@@ -14436,8 +15000,10 @@ elif page == "Report":
         st.info(
             "The report will use the selected External Growth Funds: "
             f"{growth_config['first_name']} and "
-            f"{growth_config['second_name']}, including their current "
-            "allocations and return assumptions."
+            f"{growth_config['second_name']} and "
+            f"{growth_config['third_name']}, including their current "
+            "allocations and return assumptions. Funds with a 0% allocation "
+            "are omitted from the report."
         )
 
 
