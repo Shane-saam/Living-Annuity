@@ -2134,8 +2134,8 @@ SAAM_CHARCOAL = "#11151c"
 SAAM_LIGHT_GREY = "#e9ecef"
 LOGO_PATH = Path("Assets/saam_logo.png")
 
-MODEL_VERSION = "1.4"
-MODEL_UPDATED = "28 August 2026"
+MODEL_VERSION = "1.4.1"
+MODEL_UPDATED = "31 August 2026"
 
 
 def format_rand(value):
@@ -3122,11 +3122,29 @@ def get_saam_proposal_static_content():
     }
 
 
+PORTFOLIO_HOLDINGS_LAST_UPDATED = {
+    "SA Asset Management Global Growth Portfolio": "31 August 2026",
+    "SA Asset Management Global Dividend Portfolio": "31 August 2026",
+    "SA Asset Management Local Growth Portfolio": "31 August 2026",
+    "SA Asset Management Local Dividend Portfolio": "31 August 2026",
+}
+
+
+def get_portfolio_holdings_update_date(portfolio_name):
+    """Return the latest approved holdings update date shown in reports."""
+    return PORTFOLIO_HOLDINGS_LAST_UPDATED.get(
+        portfolio_name,
+        MODEL_UPDATED,
+    )
+
+
 def get_saam_proposal_holdings():
     """
-    Underlying holdings transcribed from the supplied proposal template.
-    These are static proposal content and should be reviewed periodically
-    before client use because holdings can change over time.
+    Underlying holdings used in proposal reports.
+
+    Holdings should be maintained from the latest approved SA Asset
+    Management portfolio models. The report prints the applicable
+    portfolio update date directly below each holdings table.
     """
 
     return {
@@ -3815,9 +3833,8 @@ def build_word_client_proposal(
         document.add_page_break()
         document.add_heading("UNDERLYING PORTFOLIO HOLDINGS", level=1)
         document.add_paragraph(
-            "The holdings below are included from the approved proposal template supplied to the model. "
-            "Because portfolio holdings can change, they should be reviewed against the latest approved "
-            "portfolio information before the proposal is issued to a client."
+            "The holdings below reflect the SA Asset Management portfolio holdings maintained in the "
+            "Living Annuity Planner. The latest portfolio update date is shown below each holdings table."
         )
         for portfolio_name, portfolio_holdings in holdings.items():
             document.add_heading(portfolio_name.upper(), level=2)
@@ -3831,6 +3848,14 @@ def build_word_client_proposal(
                 holding_rows,
                 [3.5, 1.3, 1.2],
             )
+            update_paragraph = document.add_paragraph()
+            update_run = update_paragraph.add_run(
+                "Portfolio holdings last updated: "
+                + get_portfolio_holdings_update_date(portfolio_name)
+            )
+            update_run.italic = True
+            update_run.font.size = Pt(8)
+            update_run.font.color.rgb = RGBColor(100, 100, 100)
             document.add_paragraph()
 
     document.add_heading("IMPORTANT INFORMATION", level=1)
@@ -4170,7 +4195,7 @@ def build_pdf_client_proposal(
         story.append(PageBreak())
         story.append(Paragraph("UNDERLYING PORTFOLIO HOLDINGS", h1))
         story.append(ptxt(
-            "The holdings below are included from the supplied proposal template. Because holdings can change, they should be reviewed against the latest approved portfolio information before issue."
+            "The holdings below reflect the SA Asset Management portfolio holdings maintained in the Living Annuity Planner. The latest portfolio update date is shown below each holdings table."
         ))
         for portfolio_name, portfolio_holdings in holdings.items():
             story.append(Paragraph(xml_escape(portfolio_name.upper()), h2))
@@ -4180,7 +4205,22 @@ def build_pdf_client_proposal(
                 [92 * mm, 35 * mm, 33 * mm],
                 7.0,
             ))
-            story.append(Spacer(1, 4 * mm))
+            holdings_date_style = ParagraphStyle(
+                "HoldingsUpdateDate",
+                parent=body,
+                fontName="Helvetica-Oblique",
+                fontSize=7.5,
+                leading=10,
+                textColor=colors.HexColor("#666666"),
+                spaceBefore=2 * mm,
+                spaceAfter=3 * mm,
+            )
+            story.append(Paragraph(
+                "Portfolio holdings last updated: "
+                + xml_escape(get_portfolio_holdings_update_date(portfolio_name)),
+                holdings_date_style,
+            ))
+            story.append(Spacer(1, 1 * mm))
 
     story.append(Paragraph("IMPORTANT INFORMATION", h1))
     story.append(ptxt(
