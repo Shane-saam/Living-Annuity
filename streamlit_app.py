@@ -11722,7 +11722,7 @@ elif page == "Calculations":
             )
 
             with st.expander(
-                bucket_get_bucket_display_name(selected_bucket),
+                get_bucket_display_name(selected_bucket),
                 expanded=(
                     bucket_name
                     == selected_bucket
