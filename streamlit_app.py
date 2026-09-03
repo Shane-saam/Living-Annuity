@@ -1482,8 +1482,36 @@ def build_living_annuity_projection():
             and total_income_weight > 0
         ):
 
+            # Current AUM immediately before the top-up transfer.
+            # The top-up is an internal transfer and therefore does
+            # not change total portfolio AUM.
+            current_aum_before_topup = (
+                income_bucket_before_withdrawal
+                + hedge_fund_end
+                + global_growth_end
+                + local_growth_end
+                + external_growth_3_end
+                + global_dividend_end
+                + local_dividend_end
+            )
+
+            # Keep using the ORIGINAL Income Fund allocation weight.
+            # Example: if the client originally allocated 25% to the
+            # Income Fund, the target at each genuine top-up is 25%
+            # of current AUM at that time.
+            original_income_weight = (
+                total_income_weight
+            )
+
+            dynamic_income_target = (
+                current_aum_before_topup
+                * original_income_weight
+            )
+
+            # Safeguard: the target must at least be sufficient to
+            # support the scheduled withdrawal that triggered the top-up.
             income_bucket_target = max(
-                initial_income_bucket_target,
+                dynamic_income_target,
                 scheduled_withdrawal,
             )
 
@@ -2134,8 +2162,8 @@ SAAM_CHARCOAL = "#11151c"
 SAAM_LIGHT_GREY = "#e9ecef"
 LOGO_PATH = Path("Assets/saam_logo.png")
 
-MODEL_VERSION = "1.4.1"
-MODEL_UPDATED = "31 August 2026"
+MODEL_VERSION = "1.5"
+MODEL_UPDATED = "3 September 2026"
 
 
 def format_rand(value):
