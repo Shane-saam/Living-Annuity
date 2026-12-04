@@ -259,6 +259,10 @@ st.set_page_config(
 
 
 DEFAULTS = {
+    "balanced_fund_enabled": False,
+    "balanced_fund_name": "Balanced Fund",
+    "balanced_fund_return": 9.0,
+
     "initial_investment": 5_000_000,
     "projection_horizon": 20,
 
@@ -312,6 +316,10 @@ for key, value in DEFAULTS.items():
 
 
 MODEL_KEYS = [
+    "balanced_fund_enabled",
+    "balanced_fund_name",
+    "balanced_fund_return",
+
     "initial_investment",
     "projection_horizon",
 
@@ -1590,8 +1598,8 @@ SAAM_LIGHT_GREY = "#e9ecef"
 
 LOGO_PATH = Path(__file__).resolve().parent / "Assets" / "saam_logo.png"
 
-MODEL_VERSION = "1.6"
-MODEL_UPDATED = "30 November 2026"
+MODEL_VERSION = "1.7"
+MODEL_UPDATED = "4 December 2026"
 
 
 def format_rand(value):
@@ -2512,6 +2520,15 @@ def add_pdf_detailed_projection(
         story.append(Spacer(1, 2 * mm))
 
 
+    add_pdf_balanced_fund_comparison(
+        story,
+        inputs,
+        projection_df,
+        heading_style,
+        body_style,
+    )
+
+
 def add_word_detailed_projection(document, inputs, projection_df):
     document.add_heading("Detailed Projection", level=2)
 
@@ -2553,6 +2570,13 @@ def add_word_detailed_projection(document, inputs, projection_df):
                 for paragraph in cell.paragraphs:
                     for run in paragraph.runs:
                         run.font.size = Pt(7.2)
+
+
+    add_word_balanced_fund_comparison(
+        document,
+        inputs,
+        projection_df,
+    )
 
 
 def get_report_assumption_table(summary):
@@ -3555,6 +3579,12 @@ def build_word_client_proposal(
         "Sustainability and Stress Testing",
     ]
 
+    if balanced_fund_is_enabled(inputs):
+        sections.insert(
+            sections.index("Sustainability and Stress Testing"),
+            "Balanced Fund Comparison",
+        )
+
     if include_holdings and holdings:
         sections.append("Underlying Portfolio Holdings")
 
@@ -4152,6 +4182,12 @@ def build_pdf_client_proposal(
         'Living Annuity Projection and Income Illustration',
         'Sustainability and Stress Testing',
     ]
+
+    if balanced_fund_is_enabled(inputs):
+        contents.insert(
+            contents.index("Sustainability and Stress Testing"),
+            "Balanced Fund Comparison",
+        )
 
     if include_holdings and holdings:
         contents.append('Underlying Portfolio Holdings')
@@ -7015,6 +7051,43 @@ def build_calculation_excel_export(projection_df):
                 index=False,
             )
 
+        balanced_inputs = projection_df.attrs.get(
+            "model_inputs",
+            capture_model_inputs(),
+        )
+
+        balanced_data = build_balanced_comparison_data(
+            balanced_inputs,
+            projection_df,
+        )
+
+        if balanced_data is not None:
+
+            balanced_data["projection"].to_excel(
+                writer,
+                sheet_name="Balanced Fund",
+                index=False,
+            )
+
+            balanced_data["comparison"].to_excel(
+                writer,
+                sheet_name="Balanced Comparison",
+                index=False,
+            )
+
+            pd.DataFrame(
+                [
+                    {
+                        "Fund": balanced_data["name"],
+                        "Annual Total Return (%)": balanced_data["return"],
+                    }
+                ]
+            ).to_excel(
+                writer,
+                sheet_name="Balanced Assumptions",
+                index=False,
+            )
+
         workbook = writer.book
 
         for sheet in workbook.worksheets:
@@ -7251,6 +7324,982 @@ def migrate_saved_scenarios():
         scenario['model_version'] = MODEL_VERSION
 
 
+
+
+# ============================================================
+# BALANCED FUND COMPARISON ENGINE
+# ============================================================
+
+BALANCED_FUND_METHODOLOGY = (
+    "Both strategies start with identical capital and use the same "
+    "scheduled withdrawals and income escalations. The Balanced Fund "
+    "uses an annual total return assumption, including reinvested "
+    "dividends and interest. Client withdrawals are funded through "
+    "unit redemptions after annual investment returns. The SAAM strategy "
+    "generates separate dividend and fund-yield cash flows, with capital "
+    "top-ups when required. SAAM top-ups are internal capital transfers "
+    "and do not necessarily equal capital consumed by client withdrawals. "
+    "Both strategies are illustrative and should use consistent fee, "
+    "tax and return assumptions."
+)
+
+
+def balanced_fund_is_enabled(inputs=None):
+    if inputs is None:
+        inputs = capture_model_inputs()
+
+    return bool(inputs.get("balanced_fund_enabled", False))
+
+
+def get_balanced_fund_name(inputs):
+    return (
+        str(inputs.get("balanced_fund_name", "Balanced Fund"))
+        .strip()[:80]
+        or "Balanced Fund"
+    )
+
+
+def build_balanced_fund_projection(
+    saam_projection,
+    initial_investment,
+    annual_return,
+):
+    """
+    Calculate the Balanced Fund using the exact SAAM withdrawal schedule.
+
+    Calculation sequence:
+    1. Bring forward opening capital.
+    2. Apply annual total return.
+    3. Redeem units to fund scheduled income.
+    4. Cap withdrawals at available capital.
+    5. Carry forward closing capital.
+    """
+
+    import math
+
+    annual_return = float(annual_return) / 100
+    balance = float(initial_investment)
+
+    if not math.isfinite(annual_return) or annual_return < -1:
+        raise ValueError(
+            "Balanced Fund return must be finite and cannot be below -100%."
+        )
+
+    if not math.isfinite(balance) or balance < 0:
+        raise ValueError("Initial investment must be non-negative.")
+
+    saam_projection = saam_projection.sort_values("Year")
+
+    years = saam_projection["Year"].tolist()
+
+    if years != list(range(len(years))) or not years:
+        raise ValueError("Projection years must start at 0 and be consecutive.")
+
+    if not math.isclose(
+        float(saam_projection.iloc[0]["Total Portfolio"]),
+        balance,
+        rel_tol=1e-9,
+        abs_tol=0.01,
+    ):
+        raise ValueError(
+            "The SAAM and Balanced Fund starting investments must match."
+        )
+
+    rows = []
+
+    for _, saam_row in saam_projection.iterrows():
+
+        year = int(saam_row["Year"])
+        opening_balance = balance
+
+        if year == 0:
+            investment_return = 0.0
+            scheduled_withdrawal = 0.0
+
+        else:
+            investment_return = opening_balance * annual_return
+
+            scheduled_withdrawal = float(
+                saam_row["Scheduled Withdrawal"]
+            )
+
+        if (
+            not math.isfinite(scheduled_withdrawal)
+            or scheduled_withdrawal < 0
+        ):
+            raise ValueError("Invalid scheduled withdrawal.")
+
+        capital_before_withdrawal = max(
+            0.0,
+            opening_balance + investment_return,
+        )
+
+        actual_withdrawal = min(
+            scheduled_withdrawal,
+            capital_before_withdrawal,
+        )
+
+        withdrawal_shortfall = max(
+            0.0,
+            scheduled_withdrawal - actual_withdrawal,
+        )
+
+        balance = max(
+            0.0,
+            capital_before_withdrawal - actual_withdrawal,
+        )
+
+        reconciliation = (
+            opening_balance
+            + investment_return
+            - actual_withdrawal
+            - balance
+        )
+
+        withdrawal_reconciliation = (
+            scheduled_withdrawal
+            - actual_withdrawal
+            - withdrawal_shortfall
+        )
+
+        rows.append(
+            {
+                "Year": year,
+                "Opening Balance": opening_balance,
+                "Investment Return": investment_return,
+                "Capital Before Withdrawal": capital_before_withdrawal,
+                "Scheduled Withdrawal": scheduled_withdrawal,
+                "Capital Redeemed": actual_withdrawal,
+                "Withdrawal": actual_withdrawal,
+                "Withdrawal Shortfall": withdrawal_shortfall,
+                "Total Portfolio": balance,
+                "Reconciliation": reconciliation,
+                "Withdrawal Reconciliation": withdrawal_reconciliation,
+            }
+        )
+
+    return pd.DataFrame(rows)
+
+
+def build_balanced_comparison_data(inputs, saam_projection):
+    """
+    Produce all Balanced Fund comparison data from the selected
+    scenario, not from unrelated live-model assumptions.
+    """
+
+    if not balanced_fund_is_enabled(inputs):
+        return None
+
+    saam = saam_projection.sort_values("Year").reset_index(drop=True)
+
+    initial = float(inputs["initial_investment"])
+    annual_return = float(inputs.get("balanced_fund_return", 9.0))
+
+    balanced = build_balanced_fund_projection(
+        saam,
+        initial,
+        annual_return,
+    )
+
+    saam_metrics = build_sustainability_metrics(saam)
+    balanced_metrics = build_sustainability_metrics(balanced)
+
+    def year_label(value):
+        return f"Year {value}" if value is not None else "None"
+
+    comparison = pd.DataFrame(
+        {
+            "Year": saam["Year"],
+            "Scheduled Income": saam["Scheduled Withdrawal"],
+            "SAAM Capital": saam["Total Portfolio"],
+            "Balanced Fund Capital": balanced["Total Portfolio"],
+            "SAAM Income Paid": saam["Withdrawal"],
+            "Balanced Fund Income Paid": balanced["Withdrawal"],
+            "SAAM Cash Income Generated": saam["Income Generated"],
+            "SAAM Capital Top-Ups": saam["Top-up"],
+            "Balanced Fund Capital Redeemed": balanced["Capital Redeemed"],
+            "SAAM Income Shortfall": saam["Withdrawal Shortfall"],
+            "Balanced Fund Income Shortfall": balanced["Withdrawal Shortfall"],
+        }
+    )
+
+    comparison["Capital Difference"] = (
+        comparison["SAAM Capital"]
+        - comparison["Balanced Fund Capital"]
+    )
+
+    saam_final = float(saam.iloc[-1]["Total Portfolio"])
+    balanced_final = float(balanced.iloc[-1]["Total Portfolio"])
+
+    summary_rows = [
+        (
+            "Initial Investment",
+            format_rand(initial),
+            format_rand(initial),
+        ),
+        (
+            "Total Scheduled Income",
+            format_rand(saam_metrics["scheduled_withdrawals"]),
+            format_rand(balanced_metrics["scheduled_withdrawals"]),
+        ),
+        (
+            "Total Actual Income Paid",
+            format_rand(saam_metrics["actual_withdrawals"]),
+            format_rand(balanced_metrics["actual_withdrawals"]),
+        ),
+        (
+            "Separate Cash Income Generated",
+            format_rand(float(saam["Income Generated"].sum())),
+            "Reinvested in total return",
+        ),
+        (
+            "Capital Top-Ups / Unit Redemptions",
+            format_rand(float(saam["Top-up"].sum())),
+            format_rand(float(balanced["Capital Redeemed"].sum())),
+        ),
+        (
+            "Final Portfolio Value",
+            format_rand(saam_final),
+            format_rand(balanced_final),
+        ),
+        (
+            "Total Income Shortfall",
+            format_rand(saam_metrics["total_shortfall"]),
+            format_rand(balanced_metrics["total_shortfall"]),
+        ),
+        (
+            "First Income Shortfall",
+            year_label(saam_metrics["first_shortfall_year"]),
+            year_label(balanced_metrics["first_shortfall_year"]),
+        ),
+        (
+            "Portfolio Depletion",
+            year_label(saam_metrics["depletion_year"]),
+            year_label(balanced_metrics["depletion_year"]),
+        ),
+        (
+            "Income Delivered",
+            f"{saam_metrics['income_delivery_ratio']:.2%}",
+            f"{balanced_metrics['income_delivery_ratio']:.2%}",
+        ),
+    ]
+
+    return {
+        "name": get_balanced_fund_name(inputs),
+        "return": annual_return,
+        "projection": balanced,
+        "comparison": comparison,
+        "summary_rows": summary_rows,
+        "saam_final": saam_final,
+        "balanced_final": balanced_final,
+        "capital_difference": saam_final - balanced_final,
+        "saam_metrics": saam_metrics,
+        "balanced_metrics": balanced_metrics,
+    }
+
+
+# ============================================================
+# BALANCED FUND INTERACTIVE CHARTS
+# ============================================================
+
+def get_balanced_chart_specs():
+    return [
+        {
+            "title": "Total Portfolio Value Comparison",
+            "columns": [
+                "SAAM Capital",
+                "Balanced Fund Capital",
+            ],
+            "ylabel": "Portfolio Value (R)",
+            "type": "line",
+            "colours": ["#D6AA2B", "#4C9BE8"],
+        },
+        {
+            "title": "Annual Income Comparison",
+            "columns": [
+                "Scheduled Income",
+                "SAAM Income Paid",
+                "Balanced Fund Income Paid",
+            ],
+            "ylabel": "Annual Income (R)",
+            "type": "line",
+            "colours": ["#A0A7B2", "#D6AA2B", "#4C9BE8"],
+        },
+        {
+            "title": "Income Generation and Capital Redemptions",
+            "columns": [
+                "SAAM Cash Income Generated",
+                "SAAM Capital Top-Ups",
+                "Balanced Fund Capital Redeemed",
+            ],
+            "ylabel": "Annual Cash Flow (R)",
+            "type": "bar",
+            "colours": ["#60B96C", "#D6AA2B", "#4C9BE8"],
+        },
+    ]
+
+
+def create_balanced_comparison_chart(comparison, spec):
+
+    chart_data = comparison[
+        ["Year"] + spec["columns"]
+    ].copy()
+
+    if spec["type"] == "bar":
+        chart_data = chart_data[chart_data["Year"] > 0]
+
+    long_data = chart_data.melt(
+        id_vars="Year",
+        var_name="Series",
+        value_name="Amount",
+    )
+
+    colour = alt.Color(
+        "Series:N",
+        scale=alt.Scale(
+            domain=spec["columns"],
+            range=spec["colours"],
+        ),
+        legend=alt.Legend(
+            title=None,
+            orient="bottom",
+            columns=2,
+            labelColor="#C9CED6",
+            labelLimit=350,
+        ),
+    )
+
+    if spec["type"] == "bar":
+        chart = (
+            alt.Chart(long_data)
+            .mark_bar()
+            .encode(
+                x=alt.X(
+                    "Year:O",
+                    sort=sorted(chart_data["Year"].unique().tolist()),
+                    title="Year",
+                    axis=alt.Axis(labelAngle=0),
+                ),
+                xOffset="Series:N",
+                y=alt.Y(
+                    "Amount:Q",
+                    title=spec["ylabel"],
+                    axis=alt.Axis(format="~s"),
+                ),
+                color=colour,
+                tooltip=[
+                    "Year:O",
+                    "Series:N",
+                    alt.Tooltip("Amount:Q", format=",.0f"),
+                ],
+            )
+        )
+
+    else:
+        chart = (
+            alt.Chart(long_data)
+            .mark_line(
+                strokeWidth=3,
+                point=True,
+            )
+            .encode(
+                x=alt.X(
+                    "Year:Q",
+                    title="Year",
+                    axis=alt.Axis(tickMinStep=1),
+                ),
+                y=alt.Y(
+                    "Amount:Q",
+                    title=spec["ylabel"],
+                    axis=alt.Axis(format="~s"),
+                ),
+                color=colour,
+                strokeDash=alt.StrokeDash(
+                    "Series:N",
+                    scale=alt.Scale(
+                        domain=spec["columns"],
+                        range=(
+                            [[5, 4], [1, 0], [8, 3]]
+                            if len(spec["columns"]) == 3
+                            else [[1, 0], [5, 3]]
+                        ),
+                    ),
+                    legend=None,
+                ),
+                tooltip=[
+                    alt.Tooltip("Year:Q", format=".0f"),
+                    "Series:N",
+                    alt.Tooltip("Amount:Q", format=",.0f"),
+                ],
+            )
+        )
+
+    return (
+        chart
+        .properties(height=360)
+        .configure_view(stroke=None, fill="#0D1117")
+        .configure_axis(
+            labelColor="#C9CED6",
+            titleColor="#C9CED6",
+            gridColor="#2C3138",
+            domainColor="#69707D",
+            tickColor="#69707D",
+        )
+        .interactive()
+    )
+
+
+def render_balanced_fund_comparison(
+    inputs,
+    saam_projection,
+    heading_suffix="",
+):
+
+    data = build_balanced_comparison_data(
+        inputs,
+        saam_projection,
+    )
+
+    if data is None:
+        return
+
+    st.divider()
+
+    st.markdown(
+        "### Balanced Fund Comparison" + heading_suffix
+    )
+
+    st.caption(
+        f"Comparator: {data['name']} | "
+        f"Assumed annual total return: {data['return']:.2f}%"
+    )
+
+    st.info(
+        "Both strategies use the same initial investment, "
+        "projection period, withdrawal rates and income escalation."
+    )
+
+    c1, c2, c3 = st.columns(3)
+
+    c1.metric(
+        "SAAM Final Capital",
+        format_rand(data["saam_final"]),
+    )
+
+    c2.metric(
+        "Balanced Fund Final Capital",
+        format_rand(data["balanced_final"]),
+    )
+
+    c3.metric(
+        "Capital Difference (SAAM less Balanced)",
+        format_rand(data["capital_difference"]),
+    )
+
+    st.markdown("#### Strategy Comparison Summary")
+
+    summary = pd.DataFrame(
+        data["summary_rows"],
+        columns=[
+            "Measure",
+            "SAAM Strategy",
+            "Balanced Fund",
+        ],
+    )
+
+    st.dataframe(
+        summary,
+        hide_index=True,
+        width="stretch",
+    )
+
+    for spec in get_balanced_chart_specs():
+
+        st.markdown("#### " + spec["title"])
+
+        st.altair_chart(
+            create_balanced_comparison_chart(
+                data["comparison"],
+                spec,
+            ),
+            width="stretch",
+        )
+
+    st.caption(
+        "SAAM cash income is generated separately from capital growth. "
+        "SAAM top-ups are transfers into the Income Fund. "
+        "Balanced Fund capital redemptions represent actual client "
+        "withdrawals from the accumulated fund value."
+    )
+
+    st.markdown("#### Detailed Annual Comparison")
+
+    comparison = data["comparison"]
+
+    st.dataframe(
+        comparison.style.format(
+            {
+                column: "R {:,.0f}"
+                for column in comparison.columns
+                if column != "Year"
+            }
+        ),
+        hide_index=True,
+        width="stretch",
+    )
+
+    with st.expander("Balanced Fund Calculation Methodology"):
+        st.write(BALANCED_FUND_METHODOLOGY)
+
+        st.latex(
+            r"C_t = B_{t-1}(1+r)"
+        )
+
+        st.latex(
+            r"W_t^{actual} = \\min(W_t^{scheduled}, C_t)"
+        )
+
+        st.latex(
+            r"B_t = C_t-W_t^{actual}"
+        )
+
+        st.caption(
+            "C = capital before withdrawal; B = fund balance; "
+            "r = annual total return; W = client withdrawal."
+        )
+
+
+# ============================================================
+# BALANCED FUND STATIC REPORT CHARTS
+# ============================================================
+
+def create_balanced_report_chart(comparison, spec):
+
+    from matplotlib.ticker import FuncFormatter, MaxNLocator
+
+    buffer = BytesIO()
+
+    fig, ax = plt.subplots(figsize=(10, 4.6))
+
+    frame = comparison.copy()
+
+    if spec["type"] == "bar":
+        frame = frame[frame["Year"] > 0]
+
+    years = frame["Year"].to_numpy()
+
+    if spec["type"] == "bar":
+
+        bar_width = 0.23
+
+        for index, (column, colour) in enumerate(
+            zip(spec["columns"], spec["colours"])
+        ):
+
+            offset = (
+                index - (len(spec["columns"]) - 1) / 2
+            ) * bar_width
+
+            ax.bar(
+                years + offset,
+                frame[column],
+                width=bar_width,
+                color=colour,
+                label=column,
+            )
+
+    else:
+
+        for index, (column, colour) in enumerate(
+            zip(spec["columns"], spec["colours"])
+        ):
+
+            if column == "Scheduled Income":
+                line_style = "--"
+            elif column.startswith("Balanced"):
+                line_style = "-."
+            else:
+                line_style = "-"
+
+            ax.plot(
+                years,
+                frame[column],
+                color=colour,
+                linewidth=2.4,
+                linestyle=line_style,
+                marker="o",
+                markersize=3,
+                label=column,
+            )
+
+    ax.set_title(
+        spec["title"],
+        fontsize=13,
+        fontweight="bold",
+    )
+
+    ax.set_xlabel("Year")
+    ax.set_ylabel(spec["ylabel"])
+
+    ax.xaxis.set_major_locator(
+        MaxNLocator(integer=True, nbins=20)
+    )
+
+    ax.yaxis.set_major_formatter(
+        FuncFormatter(
+            lambda value, position: (
+                f"{value / 1_000_000:.1f}m"
+                if abs(value) >= 1_000_000
+                else f"{value:,.0f}"
+            )
+        )
+    )
+
+    ax.grid(axis="y", alpha=0.2)
+    ax.set_ylim(bottom=0)
+
+    ax.legend(
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.18),
+        frameon=False,
+        ncol=2,
+        fontsize=8,
+    )
+
+    fig.tight_layout()
+
+    fig.savefig(
+        buffer,
+        format="png",
+        dpi=180,
+        bbox_inches="tight",
+        facecolor="white",
+    )
+
+    plt.close(fig)
+    buffer.seek(0)
+
+    return buffer
+
+
+def get_balanced_report_panels(comparison):
+
+    panel_definitions = [
+        (
+            "Annual Portfolio Capital",
+            [
+                "Year",
+                "SAAM Capital",
+                "Balanced Fund Capital",
+                "Capital Difference",
+            ],
+        ),
+        (
+            "Annual Client Income",
+            [
+                "Year",
+                "Scheduled Income",
+                "SAAM Income Paid",
+                "Balanced Fund Income Paid",
+            ],
+        ),
+        (
+            "Income Generation and Capital Funding",
+            [
+                "Year",
+                "SAAM Cash Income Generated",
+                "SAAM Capital Top-Ups",
+                "Balanced Fund Capital Redeemed",
+            ],
+        ),
+        (
+            "Annual Income Shortfalls",
+            [
+                "Year",
+                "SAAM Income Shortfall",
+                "Balanced Fund Income Shortfall",
+            ],
+        ),
+    ]
+
+    for title, columns in panel_definitions:
+
+        panel = comparison[columns]
+
+        rows = [
+            [str(int(row["Year"]))]
+            + [
+                format_rand(row[column])
+                for column in columns[1:]
+            ]
+            for _, row in panel.iterrows()
+        ]
+
+        yield title, columns, rows
+
+
+# ============================================================
+# PDF REPORT INTEGRATION
+# ============================================================
+
+def add_pdf_balanced_fund_comparison(
+    story,
+    inputs,
+    projection_df,
+    heading_style,
+    body_style,
+):
+
+    data = build_balanced_comparison_data(
+        inputs,
+        projection_df,
+    )
+
+    if data is None:
+        return
+
+    story.append(PageBreak())
+
+    story.append(
+        Paragraph(
+            "BALANCED FUND COMPARISON",
+            heading_style,
+        )
+    )
+
+    story.append(
+        Paragraph(
+            xml_escape(
+                f"Comparator: {data['name']}. "
+                f"Assumed annual total return: {data['return']:.2f}%."
+            ),
+            body_style,
+        )
+    )
+
+    story.append(
+        Paragraph(
+            xml_escape(BALANCED_FUND_METHODOLOGY),
+            body_style,
+        )
+    )
+
+    story.append(
+        make_report_pdf_table(
+            [
+                "Measure",
+                "SAAM Strategy",
+                "Balanced Fund",
+            ],
+            data["summary_rows"],
+            [72 * mm, 44 * mm, 44 * mm],
+            8,
+        )
+    )
+
+    story.append(Spacer(1, 4 * mm))
+
+    for spec in get_balanced_chart_specs():
+
+        story.append(
+            RLImage(
+                create_balanced_report_chart(
+                    data["comparison"],
+                    spec,
+                ),
+                width=160 * mm,
+                height=80 * mm,
+            )
+        )
+
+        story.append(Spacer(1, 3 * mm))
+
+    story.append(PageBreak())
+
+    story.append(
+        Paragraph(
+            "Detailed Balanced Fund Comparison",
+            heading_style,
+        )
+    )
+
+    for title, columns, rows in get_balanced_report_panels(
+        data["comparison"]
+    ):
+
+        story.append(
+            Paragraph(
+                xml_escape(title),
+                heading_style,
+            )
+        )
+
+        widths = (
+            [12 * mm]
+            + [148 * mm / (len(columns) - 1)]
+            * (len(columns) - 1)
+        )
+
+        story.append(
+            make_report_pdf_table(
+                columns,
+                rows,
+                widths,
+                7.2,
+            )
+        )
+
+        story.append(Spacer(1, 3 * mm))
+
+
+# ============================================================
+# WORD REPORT INTEGRATION
+# ============================================================
+
+def add_word_balanced_fund_comparison(
+    document,
+    inputs,
+    projection_df,
+):
+
+    data = build_balanced_comparison_data(
+        inputs,
+        projection_df,
+    )
+
+    if data is None:
+        return
+
+    document.add_page_break()
+
+    document.add_heading(
+        "BALANCED FUND COMPARISON",
+        level=1,
+    )
+
+    document.add_paragraph(
+        f"Comparator: {data['name']}. "
+        f"Assumed annual total return: {data['return']:.2f}%."
+    )
+
+    document.add_paragraph(
+        BALANCED_FUND_METHODOLOGY
+    )
+
+    add_word_proposal_table(
+        document,
+        [
+            "Measure",
+            "SAAM Strategy",
+            "Balanced Fund",
+        ],
+        data["summary_rows"],
+        [3.0, 1.75, 1.75],
+    )
+
+    for spec in get_balanced_chart_specs():
+
+        document.add_picture(
+            create_balanced_report_chart(
+                data["comparison"],
+                spec,
+            ),
+            width=Inches(6.3),
+        )
+
+    document.add_page_break()
+
+    document.add_heading(
+        "Detailed Balanced Fund Comparison",
+        level=1,
+    )
+
+    for title, columns, rows in get_balanced_report_panels(
+        data["comparison"]
+    ):
+
+        document.add_heading(title, level=2)
+
+        widths = (
+            [0.45]
+            + [6.05 / (len(columns) - 1)]
+            * (len(columns) - 1)
+        )
+
+        add_word_proposal_table(
+            document,
+            columns,
+            rows,
+            widths,
+        )
+
+
+# ============================================================
+# BALANCED FUND CALCULATION AUDIT
+# ============================================================
+
+def render_balanced_calculation_audit(
+    inputs,
+    projection_df,
+):
+
+    data = build_balanced_comparison_data(
+        inputs,
+        projection_df,
+    )
+
+    if data is None:
+        return
+
+    st.divider()
+    st.markdown("### Balanced Fund Calculation Schedule")
+
+    st.write(BALANCED_FUND_METHODOLOGY)
+
+    st.caption(
+        f"Annual total return assumption: {data['return']:.2f}%"
+    )
+
+    schedule = data["projection"]
+
+    st.dataframe(
+        schedule.style.format(
+            {
+                column: "R {:,.2f}"
+                for column in schedule.columns
+                if column != "Year"
+            }
+        ),
+        hide_index=True,
+        width="stretch",
+    )
+
+    reconciliation = schedule[
+        "Reconciliation"
+    ].abs().max()
+
+    withdrawal_reconciliation = schedule[
+        "Withdrawal Reconciliation"
+    ].abs().max()
+
+    if (
+        reconciliation <= 0.01
+        and withdrawal_reconciliation <= 0.01
+        and (schedule["Total Portfolio"] >= 0).all()
+    ):
+
+        st.success(
+            "Balanced Fund capital and withdrawal "
+            "reconciliation checks passed."
+        )
+
+    else:
+        st.error(
+            "Balanced Fund reconciliation requires review."
+        )
+
+
+
 migrate_saved_scenarios()
 
 st.markdown(
@@ -7450,6 +8499,29 @@ if page == 'Overview':
             min_value=5,
             max_value=40,
             step=1,
+        )
+
+    st.divider()
+    st.markdown("### Optional Strategy Comparison")
+
+    load_value("balanced_fund_enabled")
+
+    st.toggle(
+        "Enable Balanced Fund Comparison",
+        key="_balanced_fund_enabled",
+        on_change=store_value,
+        args=("balanced_fund_enabled",),
+    )
+
+    if balanced_fund_is_enabled():
+        st.info(
+            "Balanced Fund comparison enabled. "
+            "Set the fund name and annual total return "
+            "on the Assumptions page."
+        )
+    else:
+        st.caption(
+            "The model will display only the SAAM Living Annuity Strategy."
         )
 
     annual_income = investment * drawdown / 100
@@ -8147,6 +9219,45 @@ elif page == 'Income Strategy':
     )
 
 elif page == 'Assumptions':
+
+    if balanced_fund_is_enabled():
+
+        st.markdown("### Balanced Fund Assumptions")
+
+        st.caption(
+            "The Balanced Fund is a separate comparison strategy. "
+            "It does not form part of the SAAM portfolio allocation."
+        )
+
+        balanced_col1, balanced_col2 = st.columns(2)
+
+        with balanced_col1:
+
+            persistent_text_input(
+                label="Balanced Fund Name",
+                key="balanced_fund_name",
+                placeholder="Enter the name of the comparison fund",
+            )
+
+        with balanced_col2:
+
+            persistent_number_input(
+                label="Expected Annual Total Return (%)",
+                key="balanced_fund_return",
+                min_value=-100.0,
+                max_value=100.0,
+                step=0.25,
+                format="%.2f",
+            )
+
+        st.info(
+            "Use a total return assumption including reinvested "
+            "dividends and interest. The same withdrawal rates "
+            "and escalation assumptions automatically apply."
+        )
+
+        st.divider()
+
     if use_external_growth_funds():
         st.markdown('### External Growth Fund Assumptions')
         st.caption(
@@ -8796,6 +9907,11 @@ elif page == 'Projection':
         )
 
         st.divider()
+        render_balanced_fund_comparison(
+            capture_model_inputs(),
+            projection_df,
+        )
+
         st.markdown('### Detailed Projection')
 
         display_df = build_detailed_projection_dataframe(
@@ -9279,6 +10395,11 @@ elif page == 'Calculations':
             )
 
         st.divider()
+        render_balanced_calculation_audit(
+            capture_model_inputs(),
+            calculation_projection,
+        )
+
         st.markdown('### Export Calculation Workbook')
         st.caption(
             'Download the full projection, all seven portfolio calculation '
@@ -10919,6 +12040,16 @@ elif page == 'Report':
             key='single_report_source_selector',
         )
 
+        if (
+            selected_report_source == "Current Live Model"
+            and abs(get_total_portfolio_weight() - 100.0) > 0.001
+        ):
+            st.error(
+                "The portfolio allocation must equal 100% "
+                "before a report can be generated."
+            )
+            st.stop()
+
         scenario_name, report_inputs, report_projection = get_report_source(
             selected_report_source
         )
@@ -10956,6 +12087,11 @@ elif page == 'Report':
                 inputs=report_inputs,
             ),
             width='stretch',
+        )
+
+        render_balanced_fund_comparison(
+            report_inputs,
+            report_projection,
         )
 
         st.markdown('### Detailed Projection')
@@ -11264,6 +12400,18 @@ elif page == 'Report':
 
                 if not safe_file_name:
                     safe_file_name = 'Client'
+
+                render_balanced_fund_comparison(
+                    base_inputs,
+                    base_projection,
+                    heading_suffix=f" ({base_case_name})",
+                )
+
+                render_balanced_fund_comparison(
+                    optimised_inputs,
+                    optimised_projection,
+                    heading_suffix=f" ({optimised_case_name})",
+                )
 
                 pdf_comparison_bytes = build_pdf_comparison_report(
                     client_name=client_name,
